@@ -1,0 +1,21 @@
+{
+  "name": "apac-cyber-intel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "seed:rss": "node scripts/seed-apac-rss.mjs"
+  },
+  "dependencies": {
+    "@upstash/redis": "^1.34.3",
+    "maplibre-gl": "^5.0.0"
+  },
+  "devDependencies": {
+    "@vercel/node": "^4.0.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  }
+}
