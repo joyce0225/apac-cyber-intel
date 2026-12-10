@@ -22,11 +22,16 @@ const analysisWorker = new Worker(new URL("./workers/analysis.worker.ts", import
 });
 
 async function hydrateBootstrap(): Promise<BootstrapPayload> {
-  try {
-    const res = await fetch("/api/bootstrap");
-    if (res.ok) return (await res.json()) as BootstrapPayload;
-  } catch {
-    // Fallback to local sample dataset during static preview
+  for (const endpoint of ["/api/bootstrap", "./bootstrap.json"]) {
+    try {
+      const res = await fetch(endpoint);
+      if (res.ok) {
+        const data = (await res.json()) as BootstrapPayload;
+        if (Array.isArray(data?.incidents) && data.incidents.length > 0) return data;
+      }
+    } catch {
+      // Try next source
+    }
   }
   return SAMPLE_BOOTSTRAP;
 }
