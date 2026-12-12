@@ -177,6 +177,32 @@ async function main() {
     fs.mkdirSync(outDir, { recursive: true });
     fs.writeFileSync(path.join(outDir, "bootstrap.json"), JSON.stringify(payload, null, 2), "utf-8");
     console.log(`Wrote ${incidents.length} live APAC incidents (through ${incidents[0].reported_date}) to public/bootstrap.json`);
+
+    // Also emit machine-readable KQL-only stream for Microsoft Sentinel dashboards
+    const kqlSrc = fs.readFileSync(path.resolve("src/data/kql-detections.ts"), "utf-8");
+    const arrMatch = kqlSrc.match(/export const SENTINEL_KQL_DETECTIONS[\s\S]*?=\s*(\[[\s\S]*\]);/);
+    if (arrMatch) {
+      // Evaluate static TS array cleanly via Function since it's pure object literals
+      const rules = new Function(`return (${arrMatch[1]})`)();
+      const enrichedRules = rules.map((rule) => {
+        const matched = incidents.filter((inc) => inc.attack_type === rule.attack_type);
+        return {
+          ...rule,
+          linked_incident_count: matched.length,
+          linked_regions: Array.from(new Set(matched.map((m) => m.country_region))),
+          linked_incident_ids: matched.slice(0, 10).map((m) => m.id),
+        };
+      });
+      const kqlPayload = {
+        schema: "sentinel-kql-stream/v1",
+        siem: "Microsoft Sentinel",
+        generated_at: payload.meta.generated_at,
+        count: enrichedRules.length,
+        detections: enrichedRules,
+      };
+      fs.writeFileSync(path.join(outDir, "kql-stream.json"), JSON.stringify(kqlPayload, null, 2), "utf-8");
+      console.log(`Wrote ${enrichedRules.length} Sentinel KQL detections to public/kql-stream.json`);
+    }
   }
 
   if (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN) {

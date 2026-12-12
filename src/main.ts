@@ -3,16 +3,20 @@ import "./styles.css";
 import maplibregl from "maplibre-gl";
 import { APAC_COORDS, type BootstrapPayload, type Incident } from "./types.js";
 import { SAMPLE_BOOTSTRAP } from "./data/sample-incidents.js";
+import { SENTINEL_KQL_DETECTIONS, type KqlDetection } from "./data/kql-detections.js";
 
-// Central AppContext (modeled after worldmonitor's AppContext)
 const ctx: {
   payload: BootstrapPayload;
+  activeTab: "map" | "kql";
   activeRegion: string;
+  activeKqlTable: string;
   map: maplibregl.Map | null;
   markers: maplibregl.Marker[];
 } = {
   payload: SAMPLE_BOOTSTRAP,
+  activeTab: "map",
   activeRegion: "ALL",
+  activeKqlTable: "ALL",
   map: null,
   markers: [],
 };
@@ -60,6 +64,138 @@ function renderMapMarkers(incidents: Incident[]) {
       .addTo(ctx.map);
     ctx.markers.push(marker);
   }
+}
+
+function exportSentinelArm(rule: KqlDetection) {
+  const arm = {
+    $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+    contentVersion: "1.0.0.0",
+    parameters: { workspace: { type: "string" } },
+    resources: [
+      {
+        id: `[concat(resourceId('Microsoft.OperationalInsights/workspaces/providers', parameters('workspace'), 'Microsoft.SecurityInsights'),'/alertRules/${rule.id.toLowerCase()}')]`,
+        name: `[concat(parameters('workspace'),'/Microsoft.SecurityInsights/${rule.id.toLowerCase()}')]`,
+        type: "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+        kind: "Scheduled",
+        apiVersion: "2023-12-01-preview",
+        properties: {
+          displayName: `[APAC Intel] ${rule.title}`,
+          description: rule.description,
+          severity: rule.severity === "Critical" ? "High" : rule.severity,
+          enabled: true,
+          query: rule.kql,
+          queryFrequency: "PT1H",
+          queryPeriod: "PT24H",
+          triggerOperator: "GreaterThan",
+          triggerThreshold: 0,
+          tactics: [rule.mitre_tactic.split(" / ")[0]],
+          techniques: [rule.mitre_technique.split(" / ")[0]],
+        },
+      },
+    ],
+  };
+  const blob = new Blob([JSON.stringify(arm, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${rule.id.toLowerCase()}-sentinel-arm.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function renderKqlView() {
+  const root = document.getElementById("mainContent")!;
+  const streamUrl = new URL("./kql-stream.json", window.location.href).href;
+  const allTables = ["ALL", ...Array.from(new Set(SENTINEL_KQL_DETECTIONS.flatMap((r) => r.tables))).sort()];
+  const filteredRules = SENTINEL_KQL_DETECTIONS.filter(
+    (r) => ctx.activeKqlTable === "ALL" || r.tables.includes(ctx.activeKqlTable)
+  );
+
+  root.innerHTML = `
+    <div class="kql-wrap">
+      <div class="stream-banner">
+        <div>
+          <strong>Microsoft Sentinel KQL-Only Stream:</strong>
+          <code>${streamUrl}</code>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn-sm" id="copyStreamBtn">Copy Stream URL</button>
+          <a class="btn-sm" href="./kql-stream.json" target="_blank" style="text-decoration:none;">Open Raw JSON</a>
+        </div>
+      </div>
+
+      <section class="panel">
+        <h2>Actionable Sentinel KQL Rules (${filteredRules.length}) — Filter by Table</h2>
+        <div class="pill-row" id="kqlTablePills">
+          ${allTables
+            .map(
+              (t) =>
+                `<button class="pill ${ctx.activeKqlTable === t ? "active" : ""}" data-table="${t}">${
+                  t === "ALL" ? "All Sentinel Tables" : t
+                }</button>`
+            )
+            .join("")}
+        </div>
+        <div id="kqlList">
+          ${filteredRules
+            .map((rule) => {
+              const matchedCount = ctx.payload.incidents.filter((i) => i.attack_type === rule.attack_type).length;
+              return `
+              <div class="inc-card">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
+                  <div class="inc-title">${rule.id}: ${rule.title}</div>
+                  <div style="display:flex;gap:6px;">
+                    <button class="btn-sm copy-kql-btn" data-id="${rule.id}">Copy KQL</button>
+                    <button class="btn-sm arm-kql-btn" data-id="${rule.id}">Export Sentinel ARM JSON</button>
+                  </div>
+                </div>
+                <div class="inc-tags">
+                  <span class="tag">${rule.attack_type}</span>
+                  <span class="tag">${rule.severity}</span>
+                  <span class="tag">MITRE: ${rule.mitre_technique}</span>
+                  <span class="tag">Tables: ${rule.tables.join(", ")}</span>
+                  <span class="tag">Linked APAC Incidents: ${matchedCount}</span>
+                </div>
+                <div class="inc-summary">${rule.description}</div>
+                <pre class="kql-code">${rule.kql.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</pre>
+              </div>`;
+            })
+            .join("")}
+        </div>
+      </section>
+    </div>
+  `;
+
+  document.getElementById("copyStreamBtn")?.addEventListener("click", (e) => {
+    navigator.clipboard.writeText(streamUrl);
+    (e.target as HTMLButtonElement).textContent = "Copied!";
+    setTimeout(() => ((e.target as HTMLButtonElement).textContent = "Copy Stream URL"), 1500);
+  });
+
+  document.querySelectorAll("#kqlTablePills button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      ctx.activeKqlTable = btn.getAttribute("data-table") || "ALL";
+      renderKqlView();
+    });
+  });
+
+  document.querySelectorAll(".copy-kql-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const rule = SENTINEL_KQL_DETECTIONS.find((r) => r.id === btn.getAttribute("data-id"));
+      if (rule) {
+        navigator.clipboard.writeText(rule.kql);
+        btn.textContent = "Copied!";
+        setTimeout(() => (btn.textContent = "Copy KQL"), 1500);
+      }
+    });
+  });
+
+  document.querySelectorAll(".arm-kql-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const rule = SENTINEL_KQL_DETECTIONS.find((r) => r.id === btn.getAttribute("data-id"));
+      if (rule) exportSentinelArm(rule);
+    });
+  });
 }
 
 function renderPanels() {
@@ -112,35 +248,9 @@ function renderPanels() {
   }
 }
 
-analysisWorker.onmessage = (e: MessageEvent<{ byAttack: Record<string, number> }>) => {
-  const entries = Object.entries(e.data.byAttack).sort((a, b) => b[1] - a[1]);
-  const max = entries[0]?.[1] || 1;
-  const el = document.getElementById("attackBars");
-  if (el) {
-    el.innerHTML = entries
-      .map(
-        ([k, v]) => `
-      <div class="bar-row">
-        <div>${k}</div>
-        <div class="bar-track"><div class="bar-fill" style="width:${Math.round((v / max) * 100)}%"></div></div>
-        <div style="text-align:right;color:var(--muted)">${v}</div>
-      </div>`
-      )
-      .join("");
-  }
-};
-
-async function init() {
-  const app = document.getElementById("app")!;
-  ctx.payload = await hydrateBootstrap();
-
-  app.innerHTML = `
-    <header>
-      <div>
-        <h1>APAC Cyber Intel</h1>
-        <p>Source: ${ctx.payload.meta.source} • Model: ${ctx.payload.meta.llm_model} • Updated: ${ctx.payload.meta.generated_at}</p>
-      </div>
-    </header>
+function renderMapView() {
+  const root = document.getElementById("mainContent")!;
+  root.innerHTML = `
     <div class="layout">
       <div style="display:flex;flex-direction:column;gap:16px;">
         <section class="panel">
@@ -168,6 +278,61 @@ async function init() {
   });
 
   renderPanels();
+}
+
+analysisWorker.onmessage = (e: MessageEvent<{ byAttack: Record<string, number> }>) => {
+  const entries = Object.entries(e.data.byAttack).sort((a, b) => b[1] - a[1]);
+  const max = entries[0]?.[1] || 1;
+  const el = document.getElementById("attackBars");
+  if (el) {
+    el.innerHTML = entries
+      .map(
+        ([k, v]) => `
+      <div class="bar-row">
+        <div>${k}</div>
+        <div class="bar-track"><div class="bar-fill" style="width:${Math.round((v / max) * 100)}%"></div></div>
+        <div style="text-align:right;color:var(--muted)">${v}</div>
+      </div>`
+      )
+      .join("");
+  }
+};
+
+function renderShell() {
+  const app = document.getElementById("app")!;
+  app.innerHTML = `
+    <header>
+      <div>
+        <h1>APAC Cyber Intel</h1>
+        <p>Source: ${ctx.payload.meta.source} • Updated: ${ctx.payload.meta.generated_at}</p>
+      </div>
+      <div class="nav-tabs">
+        <button class="tab-btn ${ctx.activeTab === "map" ? "active" : ""}" id="tabMap">APAC Threat Map &amp; Feed</button>
+        <button class="tab-btn ${ctx.activeTab === "kql" ? "active" : ""}" id="tabKql">Sentinel KQL Detections (${SENTINEL_KQL_DETECTIONS.length})</button>
+      </div>
+    </header>
+    <div id="mainContent"></div>
+  `;
+
+  document.getElementById("tabMap")?.addEventListener("click", () => {
+    ctx.activeTab = "map";
+    renderShell();
+  });
+  document.getElementById("tabKql")?.addEventListener("click", () => {
+    ctx.activeTab = "kql";
+    renderShell();
+  });
+
+  if (ctx.activeTab === "kql") {
+    renderKqlView();
+  } else {
+    renderMapView();
+  }
+}
+
+async function init() {
+  ctx.payload = await hydrateBootstrap();
+  renderShell();
 }
 
 init();
