@@ -121,3 +121,36 @@ header p { margin: 2px 0 0; font-size: 0.82rem; color: var(--muted); }
   cursor: pointer;
 }
 .btn-sm:hover { border-color: var(--accent); color: #fff; }
+.linked-box {
+  margin-top: 8px;
+  background: #090e18;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 0.8rem;
+}
+.linked-box summary {
+  cursor: pointer;
+  color: #7dd3fc;
+  font-weight: 600;
+  user-select: none;
+}
+.linked-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.linked-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+.linked-item a { color: #e2e8f0; text-decoration: none; }
+.linked-item a:hover { color: #7dd3fc; text-decoration: underline; }
+.linked-date, .linked-src { color: var(--muted); font-size: 0.75rem; }

@@ -277,6 +277,14 @@ async function main() {
         linked_incident_count: matched.length,
         linked_regions: Array.from(new Set(matched.map((m) => m.country_region))),
         linked_incident_ids: matched.slice(0, 10).map((m) => m.id),
+        linked_incidents: matched.slice(0, 15).map((m) => ({
+          id: m.id,
+          victim: m.victim,
+          country_region: m.country_region,
+          reported_date: m.reported_date,
+          source: m.articles?.[0]?.source || "",
+          url: m.articles?.[0]?.url || "",
+        })),
       };
     });
     const kqlPayload = {

@@ -171,10 +171,30 @@ function renderKqlView() {
         <div id="kqlList">
           ${filteredRules
             .map((rule) => {
-              const matchedCount = ctx.payload.incidents.filter((i) => i.attack_type === rule.attack_type).length;
+              const matched = ctx.payload.incidents.filter((i) => i.attack_type === rule.attack_type);
               const srcLink = rule.source_url
                 ? `<a class="art-link" href="${rule.source_url}" target="_blank" rel="noopener">Source: ${rule.source_name || rule.source_url}</a>`
                 : "";
+              const linkedHtml =
+                matched.length > 0
+                  ? `<details class="linked-box">
+                      <summary>Linked APAC Incidents (${matched.length}) — click to inspect</summary>
+                      <div class="linked-list">
+                        ${matched
+                          .map((inc) => {
+                            const primaryUrl = inc.articles?.[0]?.url || "#";
+                            const source = inc.articles?.[0]?.source || inc.sector;
+                            return `<div class="linked-item">
+                              <span class="tag">${inc.country_region}</span>
+                              <span class="linked-date">${inc.reported_date}</span>
+                              <a href="${primaryUrl}" target="_blank" rel="noopener">${inc.victim}</a>
+                              <span class="linked-src">— ${source}</span>
+                            </div>`;
+                          })
+                          .join("")}
+                      </div>
+                    </details>`
+                  : `<span class="tag">Linked APAC Incidents: 0</span>`;
               return `
               <div class="inc-card">
                 <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
@@ -190,10 +210,10 @@ function renderKqlView() {
                   <span class="tag">${rule.severity}</span>
                   <span class="tag">MITRE: ${rule.mitre_technique}</span>
                   <span class="tag">Tables: ${rule.tables.join(", ")}</span>
-                  <span class="tag">Linked APAC Incidents: ${matchedCount}</span>
                 </div>
                 <div class="inc-summary">${rule.description}</div>
                 ${srcLink}
+                ${linkedHtml}
                 <pre class="kql-code">${rule.kql.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</pre>
               </div>`;
             })
