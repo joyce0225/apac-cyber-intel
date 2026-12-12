@@ -5,10 +5,21 @@ import { APAC_COORDS, type BootstrapPayload, type Incident } from "./types.js";
 import { SAMPLE_BOOTSTRAP } from "./data/sample-incidents.js";
 import { SENTINEL_KQL_DETECTIONS, type KqlDetection } from "./data/kql-detections.js";
 
+interface TableBundle {
+  table: string;
+  rule_count: number;
+  rule_ids: string[];
+  mitre_techniques: string[];
+  linked_cve_count: number;
+  kql: string;
+}
+
 const ctx: {
   payload: BootstrapPayload;
   kqlRules: KqlDetection[];
+  mergedByTable: TableBundle[];
   activeTab: "map" | "kql";
+  kqlViewMode: "rules" | "tables";
   activeRegion: string;
   activeKqlCategory: string;
   activeKqlTable: string;
@@ -17,7 +28,9 @@ const ctx: {
 } = {
   payload: SAMPLE_BOOTSTRAP,
   kqlRules: SENTINEL_KQL_DETECTIONS,
+  mergedByTable: [],
   activeTab: "map",
+  kqlViewMode: "rules",
   activeRegion: "ALL",
   activeKqlCategory: "ALL",
   activeKqlTable: "ALL",
@@ -44,19 +57,21 @@ async function hydrateBootstrap(): Promise<BootstrapPayload> {
   return SAMPLE_BOOTSTRAP;
 }
 
-async function hydrateKqlStream(): Promise<KqlDetection[]> {
+async function hydrateKqlStream(): Promise<{ detections: KqlDetection[]; merged_by_table: TableBundle[] }> {
   for (const endpoint of ["./kql-stream.json", "/api/kql"]) {
     try {
       const res = await fetch(endpoint);
       if (res.ok) {
-        const data = (await res.json()) as { detections?: KqlDetection[] };
-        if (Array.isArray(data?.detections) && data.detections.length > 0) return data.detections;
+        const data = (await res.json()) as { detections?: KqlDetection[]; merged_by_table?: TableBundle[] };
+        if (Array.isArray(data?.detections) && data.detections.length > 0) {
+          return { detections: data.detections, merged_by_table: data.merged_by_table || [] };
+        }
       }
     } catch {
       // Try next source
     }
   }
-  return SENTINEL_KQL_DETECTIONS;
+  return { detections: SENTINEL_KQL_DETECTIONS, merged_by_table: [] };
 }
 
 function getFiltered(): Incident[] {
@@ -133,95 +148,184 @@ function renderKqlView() {
       (ctx.activeKqlCategory === "ALL" || (r.category || "General") === ctx.activeKqlCategory)
   );
 
+  // Build table bundles on the fly if not provided by kql-stream.json
+  const tableBundles: TableBundle[] =
+    ctx.mergedByTable.length > 0
+      ? ctx.mergedByTable
+      : allTables
+          .filter((t) => t !== "ALL")
+          .map((table) => {
+            const rules = ctx.kqlRules.filter((r) => r.tables.includes(table));
+            return {
+              table,
+              rule_count: rules.length,
+              rule_ids: rules.map((r) => r.id),
+              mitre_techniques: Array.from(new Set(rules.map((r) => r.mitre_technique))),
+              linked_cve_count: Array.from(new Set(rules.flatMap((r) => (r.linked_cves || []).map((c) => c.cve)))).length,
+              kql: rules.map((r) => `// === [${r.id}] ${r.title} (${r.mitre_technique}) ===\n${r.kql}`).join("\n\n// ------------------------------------------------------------\n\n"),
+            };
+          });
+
+  const bodyHtml =
+    ctx.kqlViewMode === "tables"
+      ? tableBundles
+          .map(
+            (tb) => `
+          <div class="inc-card">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
+              <div class="inc-title">Sentinel Table: ${tb.table} (${tb.rule_count} merged rules)</div>
+              <button class="btn-sm copy-table-btn" data-table="${tb.table}">Copy Merged Table KQL</button>
+            </div>
+            <div class="inc-tags">
+              <span class="tag">Rules: ${tb.rule_ids.join(", ")}</span>
+              <span class="tag">MITRE: ${tb.mitre_techniques.join(", ")}</span>
+              <span class="tag">Linked CISA KEV / CVEs: ${tb.linked_cve_count}</span>
+            </div>
+            <pre class="kql-code">${tb.kql.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</pre>
+          </div>`
+          )
+          .join("")
+      : filteredRules
+          .map((rule) => {
+            const matched = ctx.payload.incidents.filter((i) => i.attack_type === rule.attack_type);
+            const research = rule.research_sources || [];
+            const cves = rule.linked_cves || [];
+
+            const cveHtml =
+              cves.length > 0
+                ? `<div class="inc-tags" style="margin-top:8px;">
+                    ${cves
+                      .map(
+                        (c) =>
+                          `<a class="tag" style="color:#fca5a5;border-color:rgba(239,68,68,0.4);text-decoration:none;" href="https://nvd.nist.gov/vuln/detail/${c.cve}" target="_blank" rel="noopener" title="${c.vendor_product}: ${c.name}">${c.cve} (${c.source})</a>`
+                      )
+                      .join("")}
+                  </div>`
+                : "";
+
+            const linkedHtml =
+              matched.length > 0
+                ? `<details class="linked-box">
+                    <summary>Linked APAC Incidents (${matched.length}) — click to inspect</summary>
+                    <div class="linked-list">
+                      ${matched
+                        .map((inc) => {
+                          const primaryUrl = inc.articles?.[0]?.url || "#";
+                          const source = inc.articles?.[0]?.source || inc.sector;
+                          return `<div class="linked-item">
+                            <span class="tag">${inc.country_region}</span>
+                            <span class="linked-date">${inc.reported_date}</span>
+                            <a href="${primaryUrl}" target="_blank" rel="noopener">${inc.victim}</a>
+                            <span class="linked-src">— ${source}</span>
+                          </div>`;
+                        })
+                        .join("")}
+                    </div>
+                  </details>`
+                : "";
+
+            const researchHtml =
+              research.length > 0
+                ? `<details class="linked-box">
+                    <summary>Merged Security Research (${research.length} reports from Elastic, Datadog, SentinelOne, Mandiant, Unit 42, MSFT) — click to inspect</summary>
+                    <div class="linked-list">
+                      ${research
+                        .map(
+                          (rs) => `<div class="linked-item">
+                            <span class="tag">${rs.vendor}</span>
+                            <span class="linked-date">${rs.published_at}</span>
+                            <a href="${rs.url}" target="_blank" rel="noopener">${rs.title}</a>
+                          </div>`
+                        )
+                        .join("")}
+                    </div>
+                  </details>`
+                : "";
+
+            return `
+            <div class="inc-card">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
+                <div class="inc-title">${rule.id}: ${rule.title}</div>
+                <div style="display:flex;gap:6px;">
+                  <button class="btn-sm copy-kql-btn" data-id="${rule.id}">Copy KQL</button>
+                  <button class="btn-sm arm-kql-btn" data-id="${rule.id}">Export Sentinel ARM JSON</button>
+                </div>
+              </div>
+              <div class="inc-tags">
+                <span class="tag">${rule.category || "General"}</span>
+                <span class="tag">${rule.attack_type}</span>
+                <span class="tag">${rule.severity}</span>
+                <span class="tag">MITRE: ${rule.mitre_technique}</span>
+                <span class="tag">Tables: ${rule.tables.join(", ")}</span>
+              </div>
+              <div class="inc-summary">${rule.description}</div>
+              ${rule.vuln_rationale ? `<div class="inc-summary" style="color:#93c5fd;"><strong>Vulnerability &amp; IR Context:</strong> ${rule.vuln_rationale}</div>` : ""}
+              ${cveHtml}
+              ${linkedHtml}
+              ${researchHtml}
+              <pre class="kql-code">${rule.kql.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</pre>
+            </div>`;
+          })
+          .join("");
+
   root.innerHTML = `
     <div class="kql-wrap">
       <div class="stream-banner">
         <div>
-          <strong>Microsoft Sentinel KQL-Only Stream (APAC + Elastic Security Labs Blog &amp; Threat Command):</strong>
+          <strong>Microsoft Sentinel KQL-Only Stream (Deduplicated + CISA KEV + 10 Vendor Feeds):</strong>
           <code>${streamUrl}</code>
         </div>
-        <div style="display:flex;gap:8px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn-sm" id="copyStreamBtn">Copy Stream URL</button>
           <a class="btn-sm" href="./kql-stream.json" target="_blank" style="text-decoration:none;">Open Raw JSON</a>
         </div>
       </div>
 
       <section class="panel">
-        <h2>Actionable Sentinel KQL Rules (${filteredRules.length}) — Filter by Track &amp; Sentinel Table</h2>
-        <div class="pill-row" id="kqlCategoryPills">
-          ${allCategories
-            .map(
-              (c) =>
-                `<button class="pill ${ctx.activeKqlCategory === c ? "active" : ""}" data-cat="${c}">${
-                  c === "ALL" ? "All Tracks" : c
-                }</button>`
-            )
-            .join("")}
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+          <h2 style="margin:0;">Sentinel KQL Detections — Zero Duplicates</h2>
+          <div class="nav-tabs">
+            <button class="pill ${ctx.kqlViewMode === "rules" ? "active" : ""}" id="modeRules">Deduplicated Rules (${filteredRules.length})</button>
+            <button class="pill ${ctx.kqlViewMode === "tables" ? "active" : ""}" id="modeTables">Merged by Sentinel Table (${tableBundles.length})</button>
+          </div>
         </div>
-        <div class="pill-row" id="kqlTablePills">
-          ${allTables
-            .map(
-              (t) =>
-                `<button class="pill ${ctx.activeKqlTable === t ? "active" : ""}" data-table="${t}">${
-                  t === "ALL" ? "All Sentinel Tables" : t
-                }</button>`
-            )
-            .join("")}
-        </div>
-        <div id="kqlList">
-          ${filteredRules
-            .map((rule) => {
-              const matched = ctx.payload.incidents.filter((i) => i.attack_type === rule.attack_type);
-              const srcLink = rule.source_url
-                ? `<a class="art-link" href="${rule.source_url}" target="_blank" rel="noopener">Source: ${rule.source_name || rule.source_url}</a>`
-                : "";
-              const linkedHtml =
-                matched.length > 0
-                  ? `<details class="linked-box">
-                      <summary>Linked APAC Incidents (${matched.length}) — click to inspect</summary>
-                      <div class="linked-list">
-                        ${matched
-                          .map((inc) => {
-                            const primaryUrl = inc.articles?.[0]?.url || "#";
-                            const source = inc.articles?.[0]?.source || inc.sector;
-                            return `<div class="linked-item">
-                              <span class="tag">${inc.country_region}</span>
-                              <span class="linked-date">${inc.reported_date}</span>
-                              <a href="${primaryUrl}" target="_blank" rel="noopener">${inc.victim}</a>
-                              <span class="linked-src">— ${source}</span>
-                            </div>`;
-                          })
-                          .join("")}
-                      </div>
-                    </details>`
-                  : `<span class="tag">Linked APAC Incidents: 0</span>`;
-              return `
-              <div class="inc-card">
-                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
-                  <div class="inc-title">${rule.id}: ${rule.title}</div>
-                  <div style="display:flex;gap:6px;">
-                    <button class="btn-sm copy-kql-btn" data-id="${rule.id}">Copy KQL</button>
-                    <button class="btn-sm arm-kql-btn" data-id="${rule.id}">Export Sentinel ARM JSON</button>
-                  </div>
-                </div>
-                <div class="inc-tags">
-                  <span class="tag">${rule.category || "General"}</span>
-                  <span class="tag">${rule.attack_type}</span>
-                  <span class="tag">${rule.severity}</span>
-                  <span class="tag">MITRE: ${rule.mitre_technique}</span>
-                  <span class="tag">Tables: ${rule.tables.join(", ")}</span>
-                </div>
-                <div class="inc-summary">${rule.description}</div>
-                ${srcLink}
-                ${linkedHtml}
-                <pre class="kql-code">${rule.kql.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</pre>
-              </div>`;
-            })
-            .join("")}
-        </div>
+        ${
+          ctx.kqlViewMode === "rules"
+            ? `<div class="pill-row" id="kqlCategoryPills">
+                ${allCategories
+                  .map(
+                    (c) =>
+                      `<button class="pill ${ctx.activeKqlCategory === c ? "active" : ""}" data-cat="${c}">${
+                        c === "ALL" ? "All Tracks" : c
+                      }</button>`
+                  )
+                  .join("")}
+              </div>
+              <div class="pill-row" id="kqlTablePills">
+                ${allTables
+                  .map(
+                    (t) =>
+                      `<button class="pill ${ctx.activeKqlTable === t ? "active" : ""}" data-table="${t}">${
+                        t === "ALL" ? "All Sentinel Tables" : t
+                      }</button>`
+                  )
+                  .join("")}
+              </div>`
+            : ""
+        }
+        <div id="kqlList">${bodyHtml}</div>
       </section>
     </div>
   `;
+
+  document.getElementById("modeRules")?.addEventListener("click", () => {
+    ctx.kqlViewMode = "rules";
+    renderKqlView();
+  });
+  document.getElementById("modeTables")?.addEventListener("click", () => {
+    ctx.kqlViewMode = "tables";
+    renderKqlView();
+  });
 
   document.getElementById("copyStreamBtn")?.addEventListener("click", (e) => {
     navigator.clipboard.writeText(streamUrl);
@@ -250,6 +354,17 @@ function renderKqlView() {
         navigator.clipboard.writeText(rule.kql);
         btn.textContent = "Copied!";
         setTimeout(() => (btn.textContent = "Copy KQL"), 1500);
+      }
+    });
+  });
+
+  document.querySelectorAll(".copy-table-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tb = tableBundles.find((b) => b.table === btn.getAttribute("data-table"));
+      if (tb) {
+        navigator.clipboard.writeText(tb.kql);
+        btn.textContent = "Copied!";
+        setTimeout(() => (btn.textContent = "Copy Merged Table KQL"), 1500);
       }
     });
   });
@@ -395,9 +510,10 @@ function renderShell() {
 }
 
 async function init() {
-  const [payload, kqlRules] = await Promise.all([hydrateBootstrap(), hydrateKqlStream()]);
+  const [payload, kqlStream] = await Promise.all([hydrateBootstrap(), hydrateKqlStream()]);
   ctx.payload = payload;
-  ctx.kqlRules = kqlRules;
+  ctx.kqlRules = kqlStream.detections;
+  ctx.mergedByTable = kqlStream.merged_by_table;
   renderShell();
 }
 
