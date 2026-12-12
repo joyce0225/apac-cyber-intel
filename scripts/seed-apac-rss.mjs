@@ -179,30 +179,82 @@ async function main() {
     console.log(`Wrote ${incidents.length} live APAC incidents (through ${incidents[0].reported_date}) to public/bootstrap.json`);
 
     // Also emit machine-readable KQL-only stream for Microsoft Sentinel dashboards
+    // + ingest Elastic Security Labs RSS and auto-translate threat-hunting posts to Sentinel KQL
     const kqlSrc = fs.readFileSync(path.resolve("src/data/kql-detections.ts"), "utf-8");
     const arrMatch = kqlSrc.match(/export const SENTINEL_KQL_DETECTIONS[\s\S]*?=\s*(\[[\s\S]*\]);/);
-    if (arrMatch) {
-      // Evaluate static TS array cleanly via Function since it's pure object literals
-      const rules = new Function(`return (${arrMatch[1]})`)();
-      const enrichedRules = rules.map((rule) => {
-        const matched = incidents.filter((inc) => inc.attack_type === rule.attack_type);
-        return {
-          ...rule,
-          linked_incident_count: matched.length,
-          linked_regions: Array.from(new Set(matched.map((m) => m.country_region))),
-          linked_incident_ids: matched.slice(0, 10).map((m) => m.id),
-        };
+    const baseRules = arrMatch ? new Function(`return (${arrMatch[1]})`)() : [];
+
+    // Fetch Elastic Security Labs RSS feed and translate each recent report into a Sentinel KQL hunting rule
+    const elasticRules = [];
+    try {
+      const eRes = await fetch("https://www.elastic.co/security-labs/rss/feed.xml", {
+        headers: { "User-Agent": "apac-cyber-intel-seed/0.1" },
       });
-      const kqlPayload = {
-        schema: "sentinel-kql-stream/v1",
-        siem: "Microsoft Sentinel",
-        generated_at: payload.meta.generated_at,
-        count: enrichedRules.length,
-        detections: enrichedRules,
-      };
-      fs.writeFileSync(path.join(outDir, "kql-stream.json"), JSON.stringify(kqlPayload, null, 2), "utf-8");
-      console.log(`Wrote ${enrichedRules.length} Sentinel KQL detections to public/kql-stream.json`);
+      if (eRes.ok) {
+        const eXml = await eRes.text();
+        const eItems = extractItems(eXml, { region: "GLOBAL", lang: "en", name: "Elastic Security Labs" }).slice(0, 8);
+        for (let i = 0; i < eItems.length; i++) {
+          const post = eItems[i];
+          const t = post.title.toLowerCase();
+          let tables = ["DeviceProcessEvents", "DeviceNetworkEvents"];
+          let mitre = "T1059 / T1071";
+          let kql = `// Microsoft Sentinel Threat Hunt (Auto-translated from Elastic Security Labs)\n// Report: ${post.title}\n// URL: ${post.url}\nDeviceProcessEvents\n| where TimeGenerated > ago(24h)\n| where ProcessCommandLine has_any ("powershell", "cmd.exe", "curl", "wget", "certutil", "mshta")\n| project TimeGenerated, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName\n| sort by TimeGenerated desc`;
+
+          if (/entra|oauth|azure|m365|phish|identity|token/.test(t)) {
+            tables = ["SigninLogs", "AuditLogs", "OfficeActivity"];
+            mitre = "T1528 / T1566";
+            kql = `// Microsoft Sentinel Identity Hunt (Auto-translated from Elastic Security Labs)\n// Report: ${post.title}\n// URL: ${post.url}\nSigninLogs\n| where TimeGenerated > ago(24h)\n| where ResultType == 0 and (RiskLevelDuringSignIn in ("medium", "high") or AuthenticationProtocol =~ "deviceCode")\n| project TimeGenerated, UserPrincipalName, AppDisplayName, IPAddress, AuthenticationProtocol, UserAgent, RiskLevelDuringSignIn\n| sort by TimeGenerated desc`;
+          } else if (/ransomware|encrypt|extort/.test(t)) {
+            tables = ["DeviceProcessEvents", "DeviceFileEvents"];
+            mitre = "T1486 / T1490";
+            kql = `// Microsoft Sentinel Ransomware Hunt (Auto-translated from Elastic Security Labs)\n// Report: ${post.title}\n// URL: ${post.url}\nDeviceProcessEvents\n| where TimeGenerated > ago(24h)\n| where ProcessCommandLine has_any ("vssadmin", "wbadmin", "bcdedit", "shadowcopy")\n| project TimeGenerated, DeviceName, AccountName, FileName, ProcessCommandLine\n| sort by TimeGenerated desc`;
+          } else if (/linux|macos|elf|mach-o|shell/.test(t)) {
+            tables = ["DeviceProcessEvents", "DeviceFileEvents"];
+            mitre = "T1059.004";
+            kql = `// Microsoft Sentinel Linux/macOS Hunt (Auto-translated from Elastic Security Labs)\n// Report: ${post.title}\n// URL: ${post.url}\nDeviceProcessEvents\n| where TimeGenerated > ago(24h)\n| where FolderPath startswith "/tmp/" or FolderPath startswith "/dev/shm/" or ProcessCommandLine has_any ("curl ", "wget ", "chmod +x", "base64 -d")\n| project TimeGenerated, DeviceName, AccountName, FileName, FolderPath, ProcessCommandLine\n| sort by TimeGenerated desc`;
+          }
+
+          elasticRules.push({
+            id: `ELASTIC-RSS-${String(i + 1).padStart(3, "0")}`,
+            title: `[Elastic Labs] ${post.title}`,
+            attack_type: classifyAttack(post.title),
+            severity: "High",
+            mitre_tactic: "Threat Hunting",
+            mitre_technique: mitre,
+            tables,
+            query_frequency: "1h",
+            query_period: "24h",
+            source_name: "Elastic Security Labs RSS (Auto-Translated to KQL)",
+            source_url: post.url,
+            description: `Auto-generated Microsoft Sentinel KQL threat-hunting template from Elastic Security Labs report published ${post.published_at}.`,
+            kql,
+          });
+        }
+        console.log(`[Elastic Labs RSS] Translated ${elasticRules.length} reports into Sentinel KQL hunts.`);
+      }
+    } catch (err) {
+      console.warn("[Elastic Labs RSS] Fetch failed:", err.message);
     }
+
+    const allRules = [...baseRules, ...elasticRules];
+    const enrichedRules = allRules.map((rule) => {
+      const matched = incidents.filter((inc) => inc.attack_type === rule.attack_type);
+      return {
+        ...rule,
+        linked_incident_count: matched.length,
+        linked_regions: Array.from(new Set(matched.map((m) => m.country_region))),
+        linked_incident_ids: matched.slice(0, 10).map((m) => m.id),
+      };
+    });
+    const kqlPayload = {
+      schema: "sentinel-kql-stream/v1",
+      siem: "Microsoft Sentinel",
+      generated_at: payload.meta.generated_at,
+      count: enrichedRules.length,
+      detections: enrichedRules,
+    };
+    fs.writeFileSync(path.join(outDir, "kql-stream.json"), JSON.stringify(kqlPayload, null, 2), "utf-8");
+    console.log(`Wrote ${enrichedRules.length} Sentinel KQL detections to public/kql-stream.json`);
   }
 
   if (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN) {

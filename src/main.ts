@@ -7,6 +7,7 @@ import { SENTINEL_KQL_DETECTIONS, type KqlDetection } from "./data/kql-detection
 
 const ctx: {
   payload: BootstrapPayload;
+  kqlRules: KqlDetection[];
   activeTab: "map" | "kql";
   activeRegion: string;
   activeKqlTable: string;
@@ -14,6 +15,7 @@ const ctx: {
   markers: maplibregl.Marker[];
 } = {
   payload: SAMPLE_BOOTSTRAP,
+  kqlRules: SENTINEL_KQL_DETECTIONS,
   activeTab: "map",
   activeRegion: "ALL",
   activeKqlTable: "ALL",
@@ -38,6 +40,21 @@ async function hydrateBootstrap(): Promise<BootstrapPayload> {
     }
   }
   return SAMPLE_BOOTSTRAP;
+}
+
+async function hydrateKqlStream(): Promise<KqlDetection[]> {
+  for (const endpoint of ["./kql-stream.json", "/api/kql"]) {
+    try {
+      const res = await fetch(endpoint);
+      if (res.ok) {
+        const data = (await res.json()) as { detections?: KqlDetection[] };
+        if (Array.isArray(data?.detections) && data.detections.length > 0) return data.detections;
+      }
+    } catch {
+      // Try next source
+    }
+  }
+  return SENTINEL_KQL_DETECTIONS;
 }
 
 function getFiltered(): Incident[] {
@@ -106,8 +123,8 @@ function exportSentinelArm(rule: KqlDetection) {
 function renderKqlView() {
   const root = document.getElementById("mainContent")!;
   const streamUrl = new URL("./kql-stream.json", window.location.href).href;
-  const allTables = ["ALL", ...Array.from(new Set(SENTINEL_KQL_DETECTIONS.flatMap((r) => r.tables))).sort()];
-  const filteredRules = SENTINEL_KQL_DETECTIONS.filter(
+  const allTables = ["ALL", ...Array.from(new Set(ctx.kqlRules.flatMap((r) => r.tables))).sort()];
+  const filteredRules = ctx.kqlRules.filter(
     (r) => ctx.activeKqlTable === "ALL" || r.tables.includes(ctx.activeKqlTable)
   );
 
@@ -115,7 +132,7 @@ function renderKqlView() {
     <div class="kql-wrap">
       <div class="stream-banner">
         <div>
-          <strong>Microsoft Sentinel KQL-Only Stream:</strong>
+          <strong>Microsoft Sentinel KQL-Only Stream (APAC + Elastic Security Labs RSS):</strong>
           <code>${streamUrl}</code>
         </div>
         <div style="display:flex;gap:8px;">
@@ -140,6 +157,9 @@ function renderKqlView() {
           ${filteredRules
             .map((rule) => {
               const matchedCount = ctx.payload.incidents.filter((i) => i.attack_type === rule.attack_type).length;
+              const srcLink = rule.source_url
+                ? `<a class="art-link" href="${rule.source_url}" target="_blank" rel="noopener">Source: ${rule.source_name || rule.source_url}</a>`
+                : "";
               return `
               <div class="inc-card">
                 <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
@@ -157,6 +177,7 @@ function renderKqlView() {
                   <span class="tag">Linked APAC Incidents: ${matchedCount}</span>
                 </div>
                 <div class="inc-summary">${rule.description}</div>
+                ${srcLink}
                 <pre class="kql-code">${rule.kql.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</pre>
               </div>`;
             })
@@ -181,7 +202,7 @@ function renderKqlView() {
 
   document.querySelectorAll(".copy-kql-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const rule = SENTINEL_KQL_DETECTIONS.find((r) => r.id === btn.getAttribute("data-id"));
+      const rule = ctx.kqlRules.find((r) => r.id === btn.getAttribute("data-id"));
       if (rule) {
         navigator.clipboard.writeText(rule.kql);
         btn.textContent = "Copied!";
@@ -192,7 +213,7 @@ function renderKqlView() {
 
   document.querySelectorAll(".arm-kql-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const rule = SENTINEL_KQL_DETECTIONS.find((r) => r.id === btn.getAttribute("data-id"));
+      const rule = ctx.kqlRules.find((r) => r.id === btn.getAttribute("data-id"));
       if (rule) exportSentinelArm(rule);
     });
   });
@@ -308,7 +329,7 @@ function renderShell() {
       </div>
       <div class="nav-tabs">
         <button class="tab-btn ${ctx.activeTab === "map" ? "active" : ""}" id="tabMap">APAC Threat Map &amp; Feed</button>
-        <button class="tab-btn ${ctx.activeTab === "kql" ? "active" : ""}" id="tabKql">Sentinel KQL Detections (${SENTINEL_KQL_DETECTIONS.length})</button>
+        <button class="tab-btn ${ctx.activeTab === "kql" ? "active" : ""}" id="tabKql">Sentinel KQL Detections (${ctx.kqlRules.length})</button>
       </div>
     </header>
     <div id="mainContent"></div>
@@ -331,7 +352,9 @@ function renderShell() {
 }
 
 async function init() {
-  ctx.payload = await hydrateBootstrap();
+  const [payload, kqlRules] = await Promise.all([hydrateBootstrap(), hydrateKqlStream()]);
+  ctx.payload = payload;
+  ctx.kqlRules = kqlRules;
   renderShell();
 }
 
