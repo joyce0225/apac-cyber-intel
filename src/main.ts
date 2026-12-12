@@ -10,6 +10,7 @@ const ctx: {
   kqlRules: KqlDetection[];
   activeTab: "map" | "kql";
   activeRegion: string;
+  activeKqlCategory: string;
   activeKqlTable: string;
   map: maplibregl.Map | null;
   markers: maplibregl.Marker[];
@@ -18,6 +19,7 @@ const ctx: {
   kqlRules: SENTINEL_KQL_DETECTIONS,
   activeTab: "map",
   activeRegion: "ALL",
+  activeKqlCategory: "ALL",
   activeKqlTable: "ALL",
   map: null,
   markers: [],
@@ -123,16 +125,19 @@ function exportSentinelArm(rule: KqlDetection) {
 function renderKqlView() {
   const root = document.getElementById("mainContent")!;
   const streamUrl = new URL("./kql-stream.json", window.location.href).href;
+  const allCategories = ["ALL", ...Array.from(new Set(ctx.kqlRules.map((r) => r.category || "General"))).sort()];
   const allTables = ["ALL", ...Array.from(new Set(ctx.kqlRules.flatMap((r) => r.tables))).sort()];
   const filteredRules = ctx.kqlRules.filter(
-    (r) => ctx.activeKqlTable === "ALL" || r.tables.includes(ctx.activeKqlTable)
+    (r) =>
+      (ctx.activeKqlTable === "ALL" || r.tables.includes(ctx.activeKqlTable)) &&
+      (ctx.activeKqlCategory === "ALL" || (r.category || "General") === ctx.activeKqlCategory)
   );
 
   root.innerHTML = `
     <div class="kql-wrap">
       <div class="stream-banner">
         <div>
-          <strong>Microsoft Sentinel KQL-Only Stream (APAC + Elastic Security Labs RSS):</strong>
+          <strong>Microsoft Sentinel KQL-Only Stream (APAC + Elastic Security Labs Blog &amp; Threat Command):</strong>
           <code>${streamUrl}</code>
         </div>
         <div style="display:flex;gap:8px;">
@@ -142,7 +147,17 @@ function renderKqlView() {
       </div>
 
       <section class="panel">
-        <h2>Actionable Sentinel KQL Rules (${filteredRules.length}) — Filter by Table</h2>
+        <h2>Actionable Sentinel KQL Rules (${filteredRules.length}) — Filter by Track &amp; Sentinel Table</h2>
+        <div class="pill-row" id="kqlCategoryPills">
+          ${allCategories
+            .map(
+              (c) =>
+                `<button class="pill ${ctx.activeKqlCategory === c ? "active" : ""}" data-cat="${c}">${
+                  c === "ALL" ? "All Tracks" : c
+                }</button>`
+            )
+            .join("")}
+        </div>
         <div class="pill-row" id="kqlTablePills">
           ${allTables
             .map(
@@ -170,6 +185,7 @@ function renderKqlView() {
                   </div>
                 </div>
                 <div class="inc-tags">
+                  <span class="tag">${rule.category || "General"}</span>
                   <span class="tag">${rule.attack_type}</span>
                   <span class="tag">${rule.severity}</span>
                   <span class="tag">MITRE: ${rule.mitre_technique}</span>
@@ -191,6 +207,13 @@ function renderKqlView() {
     navigator.clipboard.writeText(streamUrl);
     (e.target as HTMLButtonElement).textContent = "Copied!";
     setTimeout(() => ((e.target as HTMLButtonElement).textContent = "Copy Stream URL"), 1500);
+  });
+
+  document.querySelectorAll("#kqlCategoryPills button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      ctx.activeKqlCategory = btn.getAttribute("data-cat") || "ALL";
+      renderKqlView();
+    });
   });
 
   document.querySelectorAll("#kqlTablePills button").forEach((btn) => {

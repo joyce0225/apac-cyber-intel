@@ -2,6 +2,7 @@ export interface KqlDetection {
   id: string;
   title: string;
   attack_type: string;
+  category: string;
   severity: "Critical" | "High" | "Medium" | "Low";
   mitre_tactic: string;
   mitre_technique: string;
@@ -21,6 +22,7 @@ export const SENTINEL_KQL_DETECTIONS: KqlDetection[] = [
     id: "APAC-KQL-001",
     title: "Ransomware Shadow Copy Deletion & Mass File Encryption",
     attack_type: "Ransomware / Extortion",
+    category: "Endpoint Protection & Security",
     severity: "Critical",
     mitre_tactic: "Impact",
     mitre_technique: "T1490 / T1486",
@@ -50,6 +52,7 @@ ShadowDelete
     id: "APAC-KQL-002",
     title: "Anomalous Bulk Data Exfiltration to Cloud / External IPs",
     attack_type: "Data Breach / Exfiltration",
+    category: "Threat Hunting",
     severity: "Critical",
     mitre_tactic: "Exfiltration",
     mitre_technique: "T1048 / T1567",
@@ -72,6 +75,7 @@ OfficeActivity
     id: "APAC-KQL-003",
     title: "AI-Assisted BEC / Deepfake Executive Impersonation & Inbox Rule Abuse",
     attack_type: "AI-Assisted / Deepfake Fraud",
+    category: "AI Security",
     severity: "High",
     mitre_tactic: "Initial Access / Collection",
     mitre_technique: "T1566 / T1114.003",
@@ -93,6 +97,7 @@ OfficeActivity
     id: "APAC-KQL-004",
     title: "Phishing / AiTM Token Theft — Impossible Travel & MFA Fatigue",
     attack_type: "Phishing / BEC",
+    category: "Cloud Security",
     severity: "High",
     mitre_tactic: "Credential Access",
     mitre_technique: "T1556 / T1528",
@@ -117,6 +122,7 @@ SigninLogs
     id: "APAC-KQL-005",
     title: "Public-Facing Web / VPN Appliance Zero-Day Exploitation (Webshell Spawn)",
     attack_type: "Vulnerability Exploitation",
+    category: "Detection Engineering",
     severity: "Critical",
     mitre_tactic: "Initial Access / Persistence",
     mitre_technique: "T1190 / T1505.003",
@@ -138,6 +144,7 @@ DeviceProcessEvents
     id: "APAC-KQL-006",
     title: "Supply Chain / CI-CD Compromise — Unexpected Outbound Connections from Build Tools",
     attack_type: "Supply Chain",
+    category: "Threat Intelligence",
     severity: "Critical",
     mitre_tactic: "Initial Access / Execution",
     mitre_technique: "T1195.002",
@@ -160,6 +167,7 @@ DeviceNetworkEvents
     id: "APAC-KQL-007",
     title: "Volumetric DDoS / HTTP Flood Spike on Edge WAF & Firewall",
     attack_type: "DDoS",
+    category: "Security Operations",
     severity: "Medium",
     mitre_tactic: "Impact",
     mitre_technique: "T1498 / T1499",
@@ -182,6 +190,7 @@ AzureDiagnostics
     id: "ELASTIC-KQL-008",
     title: "Entra ID OAuth Phishing — Illicit App Consent Grant (Mail/Files/Offline Access)",
     attack_type: "Phishing / BEC",
+    category: "Threat Hunting",
     severity: "Critical",
     mitre_tactic: "Initial Access / Credential Access",
     mitre_technique: "T1528",
@@ -211,6 +220,7 @@ AuditLogs
     id: "ELASTIC-KQL-009",
     title: "Entra ID OAuth Phishing — Device Code Flow Authentication Abuse",
     attack_type: "Phishing / BEC",
+    category: "Threat Hunting",
     severity: "High",
     mitre_tactic: "Initial Access / Credential Access",
     mitre_technique: "T1528 / T1566",
@@ -235,6 +245,7 @@ SigninLogs
     id: "APAC-KQL-010",
     title: "Unauthorized RMM Tool Execution (AnyDesk / ScreenConnect / RustDesk)",
     attack_type: "Ransomware / Extortion",
+    category: "SOC",
     severity: "High",
     mitre_tactic: "Command and Control",
     mitre_technique: "T1219",
@@ -255,6 +266,7 @@ DeviceProcessEvents
     id: "APAC-KQL-011",
     title: "LSASS Memory Credential Dumping (Comsvcs / Procdump / Mimikatz)",
     attack_type: "Data Breach / Exfiltration",
+    category: "Malware Analysis",
     severity: "Critical",
     mitre_tactic: "Credential Access",
     mitre_technique: "T1003.001",
@@ -270,6 +282,95 @@ DeviceProcessEvents
 | where ProcessCommandLine has_any ("comsvcs.dll", "MiniDump", "sekurlsa", "lsass.dmp", "procdump", "nanodump")
 | where ProcessCommandLine has_any ("lsass", "MiniDump", "sekurlsa", "-ma")
 | project TimeGenerated, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| sort by TimeGenerated desc`,
+  },
+  {
+    id: "APAC-KQL-012",
+    title: "Platform Internals — BYOVD Vulnerable Kernel Driver Load & EDR Tampering",
+    attack_type: "Vulnerability Exploitation",
+    category: "Platform Internals",
+    severity: "Critical",
+    mitre_tactic: "Defense Evasion / Privilege Escalation",
+    mitre_technique: "T1068 / T1562.001",
+    tables: ["DeviceEvents", "DeviceProcessEvents"],
+    query_frequency: "15m",
+    query_period: "6h",
+    source_name: "Elastic Threat Command (Translated to Sentinel KQL)",
+    description:
+      "Detects suspicious kernel driver loads from user-writable paths (Temp/Users/ProgramData) or sc.exe create type= kernel used in BYOVD EDR-killer attacks.",
+    kql: `// Microsoft Sentinel — BYOVD Kernel Driver Creation / Load from Non-System Path
+DeviceProcessEvents
+| where TimeGenerated > ago(6h)
+| where FileName in~ ("sc.exe", "pnputil.exe", "drvinst.exe")
+| where ProcessCommandLine has_any ("type= kernel", "type=kernel", ".sys", "/add-driver")
+| where ProcessCommandLine has_any ("\\\\Users\\\\", "\\\\Temp\\\\", "\\\\ProgramData\\\\", "\\\\Public\\\\")
+| project TimeGenerated, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| sort by TimeGenerated desc`,
+  },
+  {
+    id: "APAC-KQL-013",
+    title: "AI Security & Automation — Unauthorized AI Agent / MCP Shell Execution",
+    attack_type: "AI-Assisted / Deepfake Fraud",
+    category: "AI & Automation",
+    severity: "High",
+    mitre_tactic: "Execution / Exfiltration",
+    mitre_technique: "T1059 / T1567",
+    tables: ["DeviceProcessEvents", "DeviceNetworkEvents"],
+    query_frequency: "30m",
+    query_period: "6h",
+    source_name: "APAC Cyber Intel / AI Security",
+    description:
+      "Hunts for local AI agent / MCP server runtimes spawning unexpected shells or exfiltrating credentials (.env, .aws, id_rsa) via curl/powershell.",
+    kql: `// Microsoft Sentinel — AI Agent / MCP Runtime Accessing Secrets or Spawning Shell
+DeviceProcessEvents
+| where TimeGenerated > ago(6h)
+| where InitiatingProcessCommandLine has_any ("mcp", "langchain", "autogpt", "ollama", "openclaw", "claude")
+| where ProcessCommandLine has_any (".env", ".aws/credentials", "id_rsa", "curl ", "Invoke-WebRequest", "nc ", "base64")
+| project TimeGenerated, DeviceName, AccountName, InitiatingProcessFileName, InitiatingProcessCommandLine, FileName, ProcessCommandLine
+| sort by TimeGenerated desc`,
+  },
+  {
+    id: "APAC-KQL-014",
+    title: "Cloud Security — Azure Key Vault Mass Secret Enumeration",
+    attack_type: "Data Breach / Exfiltration",
+    category: "Cloud Security",
+    severity: "High",
+    mitre_tactic: "Credential Access",
+    mitre_technique: "T1555.006",
+    tables: ["AzureDiagnostics"],
+    query_frequency: "30m",
+    query_period: "6h",
+    source_name: "Elastic Cloud Security (Translated to Sentinel KQL)",
+    description:
+      "Detects a single caller IP or identity listing/reading an anomalous number of secrets or certificates from Azure Key Vault in a short window.",
+    kql: `// Microsoft Sentinel — Azure Key Vault Mass Secret Enumeration
+AzureDiagnostics
+| where TimeGenerated > ago(6h)
+| where ResourceProvider == "MICROSOFT.KEYVAULT"
+| where OperationName in ("SecretGet", "SecretList", "KeyGet", "CertificateGet")
+| summarize SecretOps = count(), DistinctSecrets = dcount(id_s), Vaults = make_set(Resource)
+    by CallerIPAddress, identity_claim_upn_s, bin(TimeGenerated, 15m)
+| where SecretOps > 25
+| sort by SecretOps desc`,
+  },
+  {
+    id: "APAC-KQL-015",
+    title: "Integrations & Tools — Sentinel / Defender Security Log Clearing",
+    attack_type: "Cyber Incident",
+    category: "Integrations & Tools",
+    severity: "Critical",
+    mitre_tactic: "Defense Evasion",
+    mitre_technique: "T1070.001",
+    tables: ["SecurityEvent", "DeviceProcessEvents"],
+    query_frequency: "15m",
+    query_period: "1h",
+    source_name: "Elastic SOC / Integrations (Translated to Sentinel KQL)",
+    description:
+      "Detects Windows Security Event Log clearing (EventID 1102) or wevtutil/Clear-EventLog execution attempting to blind SIEM ingestion.",
+    kql: `// Microsoft Sentinel — Security Event Log Cleared (EventID 1102 / wevtutil)
+union isfuzzy=true
+(SecurityEvent | where TimeGenerated > ago(1h) | where EventID == 1102 | project TimeGenerated, Computer, Account, Detail = "Security Event Log Cleared (1102)"),
+(DeviceProcessEvents | where TimeGenerated > ago(1h) | where ProcessCommandLine has_any ("wevtutil cl", "Clear-EventLog", "Remove-EventLog") | project TimeGenerated, Computer = DeviceName, Account = AccountName, Detail = ProcessCommandLine)
 | sort by TimeGenerated desc`,
   },
 ];
