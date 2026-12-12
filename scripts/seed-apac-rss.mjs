@@ -184,44 +184,59 @@ async function main() {
     const arrMatch = kqlSrc.match(/export const SENTINEL_KQL_DETECTIONS[\s\S]*?=\s*(\[[\s\S]*\]);/);
     const baseRules = arrMatch ? new Function(`return (${arrMatch[1]})`)() : [];
 
-    // Fetch Elastic Security Labs RSS feed (covers Blog + Threat Command) and translate to Sentinel KQL
-    const elasticRules = [];
-    try {
-      const eRes = await fetch("https://www.elastic.co/security-labs/rss/feed.xml", {
-        headers: { "User-Agent": "apac-cyber-intel-seed/0.1" },
-      });
-      if (eRes.ok) {
-        const eXml = await eRes.text();
-        const eItems = extractItems(eXml, { region: "GLOBAL", lang: "en", name: "Elastic Security Labs" }).slice(0, 30);
-        for (let i = 0; i < eItems.length; i++) {
-          const post = eItems[i];
+    // Multi-vendor Threat Research RSS -> Microsoft Sentinel KQL translation pipeline
+    const RESEARCH_FEEDS = [
+      { idPrefix: "ELASTIC", name: "Elastic Security Labs", url: "https://www.elastic.co/security-labs/rss/feed.xml", limit: 15 },
+      { idPrefix: "DATADOG", name: "Datadog Security Labs", url: "https://securitylabs.datadoghq.com/rss/feed.xml", limit: 10 },
+      { idPrefix: "MSSEC", name: "Microsoft Security Blog", url: "https://www.microsoft.com/en-us/security/blog/feed/", limit: 10 },
+      { idPrefix: "MSSENTINEL", name: "Microsoft Sentinel Blog", url: "https://techcommunity.microsoft.com/gxcuf89792/rss/board?board.id=MicrosoftSentinelBlog", limit: 10 },
+      { idPrefix: "S1LABS", name: "SentinelOne Labs", url: "https://www.sentinelone.com/labs/feed/", limit: 10 },
+      { idPrefix: "UNIT42", name: "Palo Alto Unit 42", url: "https://unit42.paloaltonetworks.com/feed/", limit: 10 },
+      { idPrefix: "MANDIANT", name: "Google TI / Mandiant", url: "https://cloudblog.withgoogle.com/topics/threat-intelligence/rss/", limit: 10 },
+      { idPrefix: "HUNTRESS", name: "Huntress Labs", url: "https://www.huntress.com/blog/rss.xml", limit: 8 },
+      { idPrefix: "WIZ", name: "Wiz Threat Research", url: "https://www.wiz.io/feed/rss.xml", limit: 8 },
+      { idPrefix: "DFIR", name: "The DFIR Report", url: "https://thedfirreport.com/feed/", limit: 8 },
+    ];
+
+    const researchRules = [];
+    for (const rf of RESEARCH_FEEDS) {
+      try {
+        const rRes = await fetch(rf.url, { headers: { "User-Agent": "apac-cyber-intel-seed/0.1" } });
+        if (!rRes.ok) {
+          console.warn(`[${rf.name}] HTTP ${rRes.status}`);
+          continue;
+        }
+        const rXml = await rRes.text();
+        const rItems = extractItems(rXml, { region: "GLOBAL", lang: "en", name: rf.name }).slice(0, rf.limit);
+        for (let i = 0; i < rItems.length; i++) {
+          const post = rItems[i];
           const t = post.title.toLowerCase();
           let category = "Threat Intelligence";
           let tables = ["DeviceProcessEvents", "DeviceNetworkEvents"];
           let mitre = "T1059 / T1071";
-          let kql = `// Microsoft Sentinel Threat Hunt (Auto-translated from Elastic Security Labs)\n// Report: ${post.title}\n// URL: ${post.url}\nDeviceProcessEvents\n| where TimeGenerated > ago(24h)\n| where ProcessCommandLine has_any ("powershell", "cmd.exe", "curl", "wget", "certutil", "mshta")\n| project TimeGenerated, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName\n| sort by TimeGenerated desc`;
+          let kql = `// Microsoft Sentinel Threat Hunt (Auto-translated from ${rf.name})\n// Report: ${post.title}\n// URL: ${post.url}\nDeviceProcessEvents\n| where TimeGenerated > ago(24h)\n| where ProcessCommandLine has_any ("powershell", "cmd.exe", "curl", "wget", "certutil", "mshta")\n| project TimeGenerated, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName\n| sort by TimeGenerated desc`;
 
-          if (/entra|oauth|azure|aws|gcp|cloud|m365|identity|token|kubernetes|k8s/.test(t)) {
+          if (/entra|oauth|azure|aws|gcp|cloud|m365|identity|token|kubernetes|k8s|iam|saas|okta/.test(t)) {
             category = /phish|hunt/.test(t) ? "Threat Hunting" : "Cloud Security";
             tables = ["SigninLogs", "AuditLogs", "OfficeActivity"];
             mitre = "T1528 / T1078";
-            kql = `// Microsoft Sentinel Cloud/Identity Hunt (Auto-translated from Elastic Security Labs)\n// Report: ${post.title}\n// URL: ${post.url}\nSigninLogs\n| where TimeGenerated > ago(24h)\n| where ResultType == 0 and (RiskLevelDuringSignIn in ("medium", "high") or AuthenticationProtocol =~ "deviceCode")\n| project TimeGenerated, UserPrincipalName, AppDisplayName, IPAddress, AuthenticationProtocol, UserAgent, RiskLevelDuringSignIn\n| sort by TimeGenerated desc`;
-          } else if (/\bai\b|llm|agent|prompt|mcp|deepfake|model|automation/.test(t)) {
+            kql = `// Microsoft Sentinel Cloud/Identity Hunt (Auto-translated from ${rf.name})\n// Report: ${post.title}\n// URL: ${post.url}\nSigninLogs\n| where TimeGenerated > ago(24h)\n| where ResultType == 0 and (RiskLevelDuringSignIn in ("medium", "high") or AuthenticationProtocol =~ "deviceCode")\n| project TimeGenerated, UserPrincipalName, AppDisplayName, IPAddress, AuthenticationProtocol, UserAgent, RiskLevelDuringSignIn\n| sort by TimeGenerated desc`;
+          } else if (/\bai\b|llm|agent|prompt|mcp|deepfake|model|automation|copilot/.test(t)) {
             category = /automation|workflow|soar/.test(t) ? "AI & Automation" : "AI Security";
             tables = ["DeviceProcessEvents", "DeviceNetworkEvents"];
             mitre = "T1059 / T1567";
-            kql = `// Microsoft Sentinel AI Security Hunt (Auto-translated from Elastic Security Labs)\n// Report: ${post.title}\n// URL: ${post.url}\nDeviceProcessEvents\n| where TimeGenerated > ago(24h)\n| where InitiatingProcessCommandLine has_any ("python", "node", "mcp", "ollama", "agent") and ProcessCommandLine has_any ("curl", "wget", "powershell", ".env", "id_rsa")\n| project TimeGenerated, DeviceName, AccountName, InitiatingProcessCommandLine, FileName, ProcessCommandLine\n| sort by TimeGenerated desc`;
+            kql = `// Microsoft Sentinel AI Security Hunt (Auto-translated from ${rf.name})\n// Report: ${post.title}\n// URL: ${post.url}\nDeviceProcessEvents\n| where TimeGenerated > ago(24h)\n| where InitiatingProcessCommandLine has_any ("python", "node", "mcp", "ollama", "agent") and ProcessCommandLine has_any ("curl", "wget", "powershell", ".env", "id_rsa")\n| project TimeGenerated, DeviceName, AccountName, InitiatingProcessCommandLine, FileName, ProcessCommandLine\n| sort by TimeGenerated desc`;
           } else if (/kernel|driver|byovd|etw|amsi|syscall|windows internals|macos internals|ebpf|rootkit/.test(t)) {
             category = "Platform Internals";
             tables = ["DeviceEvents", "DeviceProcessEvents"];
             mitre = "T1068 / T1562.001";
-            kql = `// Microsoft Sentinel Platform Internals Hunt (Auto-translated from Elastic Security Labs)\n// Report: ${post.title}\n// URL: ${post.url}\nDeviceProcessEvents\n| where TimeGenerated > ago(24h)\n| where FileName in~ ("sc.exe", "pnputil.exe", "bcdedit.exe") or ProcessCommandLine has_any (".sys", "amsi", "etw", "testsigning")\n| project TimeGenerated, DeviceName, AccountName, FileName, ProcessCommandLine\n| sort by TimeGenerated desc`;
-          } else if (/malware|trojan|stealer|rat|loader|backdoor|ransomware|c2|beacon|botnet|linux|macos/.test(t)) {
+            kql = `// Microsoft Sentinel Platform Internals Hunt (Auto-translated from ${rf.name})\n// Report: ${post.title}\n// URL: ${post.url}\nDeviceProcessEvents\n| where TimeGenerated > ago(24h)\n| where FileName in~ ("sc.exe", "pnputil.exe", "bcdedit.exe") or ProcessCommandLine has_any (".sys", "amsi", "etw", "testsigning")\n| project TimeGenerated, DeviceName, AccountName, FileName, ProcessCommandLine\n| sort by TimeGenerated desc`;
+          } else if (/malware|trojan|stealer|rat|loader|backdoor|ransomware|c2|beacon|botnet|linux|macos|apt/.test(t)) {
             category = "Malware Analysis";
             tables = ["DeviceProcessEvents", "DeviceFileEvents", "DeviceNetworkEvents"];
             mitre = "T1059 / T1071";
-            kql = `// Microsoft Sentinel Malware Hunt (Auto-translated from Elastic Security Labs)\n// Report: ${post.title}\n// URL: ${post.url}\nDeviceProcessEvents\n| where TimeGenerated > ago(24h)\n| where FolderPath has_any ("\\\\Temp\\\\", "\\\\AppData\\\\Local\\\\Temp\\\\", "/tmp/", "/dev/shm/") or ProcessCommandLine has_any ("-enc", "FromBase64String", "chmod +x")\n| project TimeGenerated, DeviceName, AccountName, FileName, FolderPath, ProcessCommandLine\n| sort by TimeGenerated desc`;
-          } else if (/detect|rule|esql|eql|sigma|hunting|hunt/.test(t)) {
+            kql = `// Microsoft Sentinel Malware Hunt (Auto-translated from ${rf.name})\n// Report: ${post.title}\n// URL: ${post.url}\nDeviceProcessEvents\n| where TimeGenerated > ago(24h)\n| where FolderPath has_any ("\\\\Temp\\\\", "\\\\AppData\\\\Local\\\\Temp\\\\", "/tmp/", "/dev/shm/") or ProcessCommandLine has_any ("-enc", "FromBase64String", "chmod +x")\n| project TimeGenerated, DeviceName, AccountName, FileName, FolderPath, ProcessCommandLine\n| sort by TimeGenerated desc`;
+          } else if (/detect|rule|kql|esql|eql|sigma|hunting|hunt|sentinel/.test(t)) {
             category = /hunt/.test(t) ? "Threat Hunting" : "Detection Engineering";
             tables = ["DeviceProcessEvents", "SecurityAlert"];
             mitre = "T1059 / T1021";
@@ -231,9 +246,9 @@ async function main() {
             mitre = "T1562 / T1070";
           }
 
-          elasticRules.push({
-            id: `ELASTIC-RSS-${String(i + 1).padStart(3, "0")}`,
-            title: `[Elastic Labs] ${post.title}`,
+          researchRules.push({
+            id: `${rf.idPrefix}-${String(i + 1).padStart(3, "0")}`,
+            title: `[${rf.name}] ${post.title}`,
             attack_type: classifyAttack(post.title),
             category,
             severity: "High",
@@ -242,19 +257,19 @@ async function main() {
             tables,
             query_frequency: "1h",
             query_period: "24h",
-            source_name: `Elastic Security Labs • ${category}`,
+            source_name: `${rf.name} • ${category}`,
             source_url: post.url,
-            description: `Auto-translated Microsoft Sentinel KQL threat-hunting rule from Elastic Security Labs (${category}, published ${post.published_at}).`,
+            description: `Auto-translated Microsoft Sentinel KQL threat-hunting rule from ${rf.name} (${category}, published ${post.published_at}).`,
             kql,
           });
         }
-        console.log(`[Elastic Labs RSS] Translated ${elasticRules.length} reports into Sentinel KQL hunts.`);
+        console.log(`[${rf.name}] Translated ${rItems.length} reports into Sentinel KQL hunts.`);
+      } catch (err) {
+        console.warn(`[${rf.name}] Fetch failed:`, err.message);
       }
-    } catch (err) {
-      console.warn("[Elastic Labs RSS] Fetch failed:", err.message);
     }
 
-    const allRules = [...baseRules, ...elasticRules];
+    const allRules = [...baseRules, ...researchRules];
     const enrichedRules = allRules.map((rule) => {
       const matched = incidents.filter((inc) => inc.attack_type === rule.attack_type);
       return {
