@@ -109,9 +109,10 @@ function downloadFile(filename: string, content: string, mime = "text/plain;char
 }
 
 async function hydrateBootstrap(): Promise<BootstrapPayload> {
-  for (const endpoint of ["/api/bootstrap", "./bootstrap.json"]) {
+  const bust = `?v=${Math.floor(Date.now() / 60000)}`;
+  for (const endpoint of ["/api/bootstrap", `./bootstrap.json${bust}`]) {
     try {
-      const res = await fetch(endpoint);
+      const res = await fetch(endpoint, { cache: "no-store" });
       if (res.ok) {
         const data = (await res.json()) as BootstrapPayload;
         if (Array.isArray(data?.incidents) && data.incidents.length > 0) return data;
@@ -124,9 +125,10 @@ async function hydrateBootstrap(): Promise<BootstrapPayload> {
 }
 
 async function hydrateKqlStream(): Promise<{ detections: KqlDetection[]; merged_by_table: TableBundle[] }> {
-  for (const endpoint of ["./kql-stream.json", "/api/kql"]) {
+  const bust = `?v=${Math.floor(Date.now() / 60000)}`;
+  for (const endpoint of [`./kql-stream.json${bust}`, "/api/kql"]) {
     try {
-      const res = await fetch(endpoint);
+      const res = await fetch(endpoint, { cache: "no-store" });
       if (res.ok) {
         const data = (await res.json()) as { detections?: KqlDetection[]; merged_by_table?: TableBundle[] };
         if (Array.isArray(data?.detections) && data.detections.length > 0) {
@@ -141,8 +143,9 @@ async function hydrateKqlStream(): Promise<{ detections: KqlDetection[]; merged_
 }
 
 async function hydrateIocStream(): Promise<IocStreamPayload> {
+  const bust = `?v=${Math.floor(Date.now() / 60000)}`;
   try {
-    const res = await fetch("./ioc-stream.json");
+    const res = await fetch(`./ioc-stream.json${bust}`, { cache: "no-store" });
     if (res.ok) {
       const data = (await res.json()) as IocStreamPayload;
       if (Array.isArray(data?.iocs) && data.iocs.length > 0) return data;
@@ -424,15 +427,18 @@ function renderHomeView() {
   const totalIocs = ctx.iocStream.iocs.length;
   const totalShodan = ctx.iocStream.shodan_hunts.length;
   const actors = groupThreatActors();
-  const verifiedDate = (ctx.payload.meta.generated_at || new Date().toISOString()).slice(0, 10);
+  const syncDate = new Date(ctx.payload.meta.generated_at || Date.now());
+  const diffMins = Math.max(0, Math.round((Date.now() - syncDate.getTime()) / 60000));
+  const relAge = diffMins < 60 ? `${diffMins}m ago` : `${Math.floor(diffMins / 60)}h ${diffMins % 60}m ago`;
+  const localSyncStr = `${syncDate.getFullYear()}-${String(syncDate.getMonth() + 1).padStart(2, "0")}-${String(syncDate.getDate()).padStart(2, "0")} ${String(syncDate.getHours()).padStart(2, "0")}:${String(syncDate.getMinutes()).padStart(2, "0")} (${relAge})`;
 
   root.innerHTML = `
     <section class="hero-wrap">
       <div>
-        <div class="eyebrow">APAC SOC COMMAND • SENTINEL-ONLY STREAM • SYNCED ${esc(verifiedDate)}</div>
+        <div class="eyebrow">APAC SOC COMMAND • SENTINEL-ONLY STREAM • SYNCED ${esc(localSyncStr)}</div>
         <h1 class="hero-title">Defend at <em>machine</em> speed.</h1>
         <p class="hero-sub">
-          Automated 30-minute ingestion of <strong>${ctx.kqlRules.length.toLocaleString()} Microsoft Sentinel KQL detections</strong>,
+          Automated hourly ingestion of <strong>${ctx.kqlRules.length.toLocaleString()} Microsoft Sentinel KQL detections</strong>,
           <strong>${totalIocs.toLocaleString()} live IOCs</strong>, <strong>${totalShodan} Shodan infra hunts</strong>, and
           <strong>${actors.length} threat-actor / offensive-AI profiles</strong> — normalized for Sentinel, MITRE-mapped, and paired with Purple-Team playbooks.
         </p>
@@ -444,7 +450,7 @@ function renderHomeView() {
           <button class="cta-dark" id="heroOpenActors">Threat Actors &amp; Infra (${actors.length})</button>
         </div>
         <div class="live-ticker">
-          <span><span class="tag tag-new">AUTO-SYNC 30M</span></span>
+          <span><span class="tag tag-new">AUTO-SYNC 1H</span></span>
           <span><strong>${newKqlCount}</strong> NEW KQL (7d)</span>
           <span><strong>${ctx.payload.incidents.length}</strong> APAC Incidents</span>
           <span><strong>${ctx.iocStream.attack_patterns.length}</strong> MITRE Patterns</span>
