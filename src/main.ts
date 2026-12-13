@@ -438,7 +438,7 @@ function renderHomeView() {
         <div class="eyebrow">APAC SOC COMMAND • SENTINEL-ONLY STREAM • SYNCED ${esc(localSyncStr)}</div>
         <h1 class="hero-title">Defend at <em>machine</em> speed.</h1>
         <p class="hero-sub">
-          Automated hourly ingestion of <strong>${ctx.kqlRules.length.toLocaleString()} Microsoft Sentinel KQL detections</strong>,
+          Automated 30-minute ingestion of <strong>${ctx.kqlRules.length.toLocaleString()} Microsoft Sentinel KQL detections</strong>,
           <strong>${totalIocs.toLocaleString()} live IOCs</strong>, <strong>${totalShodan} Shodan infra hunts</strong>, and
           <strong>${actors.length} threat-actor / offensive-AI profiles</strong> — normalized for Sentinel, MITRE-mapped, and paired with Purple-Team playbooks.
         </p>
@@ -450,7 +450,7 @@ function renderHomeView() {
           <button class="cta-dark" id="heroOpenActors">Threat Actors &amp; Infra (${actors.length})</button>
         </div>
         <div class="live-ticker">
-          <span><span class="tag tag-new">AUTO-SYNC 1H</span></span>
+          <span><span class="tag tag-new">AUTO-SYNC 30M</span></span>
           <span><strong>${newKqlCount}</strong> NEW KQL (7d)</span>
           <span><strong>${ctx.payload.incidents.length}</strong> APAC Incidents</span>
           <span><strong>${ctx.iocStream.attack_patterns.length}</strong> MITRE Patterns</span>

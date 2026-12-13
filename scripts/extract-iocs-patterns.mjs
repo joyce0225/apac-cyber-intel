@@ -1076,6 +1076,86 @@ async function main() {
     console.warn(`[extract-iocs] Warning: Feodo Tracker fetch failed: ${err.message}`);
   }
 
+  // 6. Ingest live IPsum Level 4+ high-confidence attacker IPs (updated daily, verified HTTP 200)
+  try {
+    const ipRes = await fetch("https://raw.githubusercontent.com/stamparm/ipsum/master/levels/4.txt", {
+      headers: { "User-Agent": "apac-cyber-intel-ioc/0.1" },
+    });
+    if (ipRes.ok) {
+      const text = await ipRes.text();
+      sources.push("https://raw.githubusercontent.com/stamparm/ipsum/master/levels/4.txt");
+      let addedIpsum = 0;
+      const today = new Date().toISOString().slice(0, 10);
+      for (const line of text.split(/\r?\n/)) {
+        const ip = line.trim();
+        if (!ip || ip.startsWith("#") || !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) continue;
+        const key = `ipv4:${ip}`;
+        if (iocMap.has(key)) continue;
+        iocMap.set(key, {
+          id: `ipsum-${++addedIpsum}`,
+          type: "ipv4",
+          value: ip,
+          threat_family: "IPsum L4+ Active Attacker",
+          source: "IPsum Threat Feed (4+ Blacklists)",
+          source_url: "https://github.com/stamparm/ipsum",
+          confidence: "High",
+          first_seen: today,
+          attack_surface: "Edge Appliance / VPN",
+          mitre_tactics: ["Initial Access", "Command and Control"],
+          mitre_techniques: ["T1190", "T1071"],
+          notes: "High-confidence malicious IP observed across 4+ independent threat blacklists (IPsum Level 4).",
+          sentinel_kql: buildIocKql("ipv4", ip),
+        });
+        if (addedIpsum >= 60) break;
+      }
+      console.log(`[extract-iocs] Ingested ${addedIpsum} live attacker IPs from IPsum Level 4.`);
+    }
+  } catch (err) {
+    console.warn(`[extract-iocs] Warning: IPsum fetch failed: ${err.message}`);
+  }
+
+  // 7. Ingest latest 25 actively exploited CISA KEV CVEs directly into IOC blocklist
+  try {
+    const kevRes = await fetch("https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json", {
+      headers: { "User-Agent": "apac-cyber-intel-ioc/0.1" },
+    });
+    if (kevRes.ok) {
+      const kevJson = await kevRes.json();
+      const vulns = Array.isArray(kevJson?.vulnerabilities) ? kevJson.vulnerabilities : [];
+      vulns.sort((a, b) => (b.dateAdded || "").localeCompare(a.dateAdded || ""));
+      sources.push("https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json");
+      let addedKev = 0;
+      for (const v of vulns.slice(0, 25)) {
+        const cve = String(v.cveID || "").toUpperCase();
+        const key = `cve:${cve}`;
+        if (!cve || iocMap.has(key)) continue;
+        const vp = `${v.vendorProject || ""} ${v.product || ""}`.trim();
+        iocMap.set(key, {
+          id: `kev-${++addedKev}`,
+          type: "cve",
+          value: cve,
+          threat_family: vp || "CISA KEV",
+          source: "CISA KEV Catalog",
+          source_url: `https://nvd.nist.gov/vuln/detail/${cve}`,
+          confidence: "High",
+          first_seen: v.dateAdded || new Date().toISOString().slice(0, 10),
+          attack_surface: /vpn|firewall|gateway|fortinet|ivanti|citrix|palo alto|cisco/i.test(vp)
+            ? "Edge Appliance / VPN"
+            : /azure|aws|cloud|entra|exchange|sharepoint/i.test(vp)
+            ? "Cloud Control Plane"
+            : "Endpoint / EDR",
+          mitre_tactics: ["Initial Access", "Execution"],
+          mitre_techniques: ["T1190", "T1068"],
+          notes: `${v.vulnerabilityName || cve}${v.knownRansomwareCampaignUse === "Known" ? " [KNOWN RANSOMWARE USE]" : ""}`,
+          sentinel_kql: buildIocKql("cve", cve),
+        });
+      }
+      console.log(`[extract-iocs] Ingested ${addedKev} latest CISA KEV CVEs into IOC stream.`);
+    }
+  } catch (err) {
+    console.warn(`[extract-iocs] Warning: CISA KEV IOC fetch failed: ${err.message}`);
+  }
+
   const iocs = [...iocMap.values()];
   const shodan_hunts = [...huntMap.values()];
   const attack_patterns = CURATED_ATTACK_PATTERNS.map((ap) => {

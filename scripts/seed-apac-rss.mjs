@@ -485,7 +485,9 @@ async function main() {
     { name: "Elastic Security Labs", url: "https://www.elastic.co/security-labs/rss/feed.xml", limit: 15 },
     { name: "Datadog Security Labs", url: "https://securitylabs.datadoghq.com/rss/feed.xml", limit: 10 },
     { name: "Microsoft Security Blog", url: "https://www.microsoft.com/en-us/security/blog/feed/", limit: 10 },
-    { name: "Microsoft Sentinel Blog", url: "https://techcommunity.microsoft.com/gxcuf89792/rss/board?board.id=MicrosoftSentinelBlog", limit: 10 },
+    { name: "BleepingComputer", url: "https://www.bleepingcomputer.com/feed/", limit: 12 },
+    { name: "The Hacker News", url: "https://feeds.feedburner.com/TheHackersNews", limit: 12 },
+    { name: "The Record", url: "https://therecord.media/feed", limit: 12 },
     { name: "SentinelOne Labs", url: "https://www.sentinelone.com/labs/feed/", limit: 10 },
     { name: "Palo Alto Unit 42", url: "https://unit42.paloaltonetworks.com/feed/", limit: 10 },
     { name: "Google TI / Mandiant", url: "https://cloudblog.withgoogle.com/topics/threat-intelligence/rss/", limit: 10 },
@@ -707,13 +709,75 @@ async function main() {
     console.warn("[Offensive AI Intel] Fetch failed:", err.message);
   }
 
-  // 5. Deduplicate across baseRules + imported rules by normalized KQL body
+  // 4b. Ingest official Microsoft Sentinel Hunting Queries directly from Azure/Azure-Sentinel
+  const azureSentinelRules = [];
+  const ghHeaders = {
+    "User-Agent": "apac-cyber-intel-seed/0.1",
+    Accept: "application/vnd.github+json",
+    ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}),
+  };
+  const AZURE_HUNT_DIRS = [
+    { dir: "SigninLogs", surface: "Account Takeover / Identity" },
+    { dir: "AuditLogs", surface: "Cloud Control Plane" },
+    { dir: "OfficeActivity", surface: "Email / Collaboration" },
+  ];
+  for (const { dir, surface } of AZURE_HUNT_DIRS) {
+    try {
+      const listRes = await fetch(`https://api.github.com/repos/Azure/Azure-Sentinel/contents/Hunting%20Queries/${dir}`, { headers: ghHeaders });
+      if (!listRes.ok) continue;
+      const entries = (await listRes.json()).filter((e) => e.name?.endsWith(".yaml") && e.download_url).slice(0, 12);
+      for (const entry of entries) {
+        try {
+          const yRes = await fetch(entry.download_url, { headers: { "User-Agent": "apac-cyber-intel-seed/0.1" } });
+          if (!yRes.ok) continue;
+          const yaml = await yRes.text();
+          const name = (yaml.match(/^name:\s*['"]?(.+?)['"]?\s*$/m)?.[1] || entry.name.replace(/\.yaml$/, "")).trim();
+          const desc = (yaml.match(/^description:\s*\|?\s*\n?\s*['"]?(.+?)['"]?\s*$/m)?.[1] || name).trim().slice(0, 260);
+          const qMatch = yaml.match(/^query:\s*\|\s*\n([\s\S]+?)(?:\n[a-zA-Z0-9_]+:|\s*$)/m);
+          if (!qMatch) continue;
+          const rawQuery = qMatch[1].replace(/^ {2}/gm, "").trim();
+          if (!rawQuery || rawQuery.length < 20) continue;
+          const normalizedKql = normalizeSentinelKql(rawQuery);
+          const tech = (yaml.match(/T1\d{3}(?:\.\d{3})?/) || ["T1078"])[0];
+          const tactic = (yaml.match(/tactics:\s*\n\s*-\s*([A-Za-z]+)/)?.[1] || "Discovery").trim();
+          const slug = entry.name.replace(/\.yaml$/, "").replace(/[^A-Za-z0-9]/g, "").slice(0, 14).toUpperCase();
+          azureSentinelRules.push({
+            id: `MS-HUNT-${slug}`,
+            title: `[Microsoft Sentinel] ${name}`,
+            attack_type: classifyAttack(`${name} ${desc}`),
+            category: "Official Sentinel Hunt",
+            platform: "Microsoft Sentinel",
+            family: "microsoft-sentinel",
+            attack_surface: surface,
+            severity: "High",
+            mitre_tactic: tactic,
+            mitre_technique: tech,
+            tables: [dir],
+            query_frequency: "1h",
+            query_period: "24h",
+            source_name: `Azure/Azure-Sentinel (${dir})`,
+            source_url: entry.html_url || `https://github.com/Azure/Azure-Sentinel/tree/master/Hunting%20Queries/${dir}`,
+            description: desc,
+            vuln_rationale: `Official Microsoft Sentinel hunting query from Azure/Azure-Sentinel targeting ${dir} (${surface}).`,
+            kql: normalizedKql,
+          });
+        } catch {
+          // skip malformed yaml
+        }
+      }
+      console.log(`[Azure-Sentinel] Ingested ${entries.length} official hunting queries from ${dir}.`);
+    } catch (err) {
+      console.warn(`[Azure-Sentinel] ${dir} fetch failed:`, err.message);
+    }
+  }
+
+  // 5. Deduplicate across baseRules + Azure-Sentinel + imported rules by normalized KQL body
   const seenBodies = new Set();
   const seenIds = new Set();
   const allDetections = [];
   let duplicateBodiesSkipped = 0;
 
-  for (const rule of [...enrichedBaseRules, ...importedKqlRules]) {
+  for (const rule of [...enrichedBaseRules, ...azureSentinelRules, ...importedKqlRules]) {
     const normBody = normalizeKqlBody(rule.kql);
     if (!normBody) continue;
     if (seenBodies.has(normBody)) {
