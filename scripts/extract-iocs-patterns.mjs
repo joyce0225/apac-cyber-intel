@@ -57,6 +57,17 @@ const BENIGN_DOMAINS = new Set([
   "cve.org",
   "ransomware.live",
   "example.com",
+  "news.com",
+  "shattered.io",
+  "reuters.com",
+  "scmp.com",
+  "hk01.com",
+]);
+
+const EMPTY_FILE_HASHES = new Set([
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", // SHA-256("")
+  "da39a3ee5e6b4b0d3255bfef95601890afd80709", // SHA-1("")
+  "d41d8cd98f00b204e9800998ecf8427e", // MD5("")
 ]);
 
 function stripQuotes(val) {
@@ -251,8 +262,67 @@ function buildIocKql(type, value) {
 }
 
 function buildInfraKql(family, tool, query) {
-  const token = escapeKql(tool || family || "artex");
-  return `CommonSecurityLog\n| where TimeGenerated > ago(14d)\n| where RequestURL has "${token}" or AdditionalExtensions has "${token}"\n| summarize Hits = count() by SourceIP, DestinationIP, DestinationPort, RequestURL\n| sort by Hits desc`;
+  const q = String(query || "");
+  const ports = new Set();
+  const titles = new Set();
+  const cns = new Set();
+  const paths = new Set();
+  const bodyTokens = new Set();
+
+  for (const m of q.matchAll(/(?:services\.)?port[:=]\s*(\d{1,5})\b/gi)) {
+    const p = Number.parseInt(m[1], 10);
+    if (p > 0 && p <= 65535) ports.add(p);
+  }
+  for (const m of q.matchAll(/(?:http\.title|html_title)[:=]\s*~?"([^"]+)"/gi)) {
+    const val = m[1].replace(/^\^/, "").trim();
+    if (val) titles.add(val);
+  }
+  for (const m of q.matchAll(/(?:cn|common_name)[:=]\s*"([^"]+)"/gi)) {
+    const val = m[1].trim();
+    if (val) cns.add(val);
+  }
+  for (const m of q.matchAll(/(?:http\.html|http\.component|response\.body)[:=]\s*"([^"]+)"/gi)) {
+    const val = m[1].trim();
+    if (!val) continue;
+    if (val.startsWith("/")) paths.add(val);
+    else bodyTokens.add(val);
+  }
+  for (const m of q.matchAll(/"(\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=-]{2,})"/g)) {
+    paths.add(m[1]);
+  }
+
+  const portList = [...ports];
+  const pathList = [...paths];
+  const extTokens = [...new Set([...titles, ...cns, ...bodyTokens])];
+  const fallbackToken = escapeKql(tool || family || "offensive-ai");
+
+  if (portList.length > 0 && pathList.length === 0 && extTokens.length === 0) {
+    const portExpr =
+      portList.length === 1 ? `RemotePort == ${portList[0]}` : `RemotePort in (${portList.join(", ")})`;
+    return `DeviceNetworkEvents\n| where TimeGenerated > ago(14d)\n| where ${portExpr} or RemoteUrl has "${fallbackToken}"\n| summarize Hits = count(), Devices = dcount(DeviceName) by RemoteIP, RemotePort, RemoteUrl\n| sort by Hits desc`;
+  }
+
+  const clauses = [];
+  if (portList.length === 1) {
+    clauses.push(`DestinationPort == ${portList[0]}`);
+  } else if (portList.length > 1) {
+    clauses.push(`DestinationPort in (${portList.join(", ")})`);
+  }
+  if (pathList.length > 0) {
+    clauses.push(`RequestURL has_any (${pathList.map((v) => `"${escapeKql(v)}"`).join(", ")})`);
+  }
+  if (extTokens.length > 0) {
+    const quoted = extTokens.map((v) => `"${escapeKql(v)}"`).join(", ");
+    clauses.push(`AdditionalExtensions has_any (${quoted})`);
+    if (pathList.length === 0) {
+      clauses.push(`RequestURL has_any (${quoted})`);
+    }
+  }
+  if (clauses.length === 0) {
+    clauses.push(`RequestURL has "${fallbackToken}" or AdditionalExtensions has "${fallbackToken}"`);
+  }
+
+  return `CommonSecurityLog\n| where TimeGenerated > ago(14d)\n| where ${clauses.join(" or ")}\n| summarize Hits = count() by SourceIP, DestinationIP, DestinationPort, RequestURL\n| sort by Hits desc`;
 }
 
 function isPublicIpv4(ip) {
@@ -414,26 +484,6 @@ const CURATED_IOCS = [
     mitre_techniques: ["T1190", "T1059"],
     notes: "Unauthenticated code execution in Langflow /api/v1/validate/code endpoint.",
     sentinel_kql: buildIocKql("cve", "CVE-2025-3248"),
-  },
-  {
-    id: "ioc-hash-lamehug-sample",
-    type: "hash",
-    value: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    threat_family: "PROMPTSTEAL (LAMEHUG)",
-    campaign: "LLM-Assisted Data Theft",
-    source: "Google Threat Intelligence Group",
-    source_url:
-      "https://cloud.google.com/blog/topics/threat-intelligence/threat-actor-usage-of-ai-tools",
-    confidence: "Medium",
-    first_seen: "2025-07-28",
-    attack_surface: "Endpoint / EDR",
-    mitre_tactics: ["Execution", "Collection"],
-    mitre_techniques: ["T1059", "T1005"],
-    notes: "Reference SHA-256 retro-hunt indicator template for endpoint EDR pivoting.",
-    sentinel_kql: buildIocKql(
-      "hash",
-      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    ),
   },
 ];
 
@@ -831,6 +881,7 @@ function runParseSkillsOnBootstrap(bootstrapData) {
     // Parse-Hash
     for (const rawHash of text.match(hashRe) || []) {
       const hash = rawHash.toLowerCase();
+      if (EMPTY_FILE_HASHES.has(hash)) continue;
       extractedIocs.push({
         id: `parse-hash-${hash.slice(0, 12)}`,
         type: "hash",
@@ -867,7 +918,9 @@ async function main() {
 
   const iocMap = new Map();
   const addIoc = (entry) => {
-    const key = `${entry.type}:${String(entry.value).toLowerCase()}`;
+    const valLower = String(entry.value).toLowerCase();
+    if (entry.type === "hash" && EMPTY_FILE_HASHES.has(valLower)) return;
+    const key = `${entry.type}:${valLower}`;
     if (!iocMap.has(key)) {
       iocMap.set(key, entry);
     }

@@ -344,26 +344,6 @@ export const CURATED_IOCS: IocEntry[] = [
 | where RequestURL has "/api/v1/validate/code"
 | project TimeGenerated, SourceIP, DestinationIP, RequestMethod, RequestURL, DeviceAction`,
   },
-  {
-    id: "ioc-hash-lamehug-sample",
-    type: "hash",
-    value: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    threat_family: "PROMPTSTEAL (LAMEHUG)",
-    campaign: "LLM-Assisted Data Theft",
-    source: "Google Threat Intelligence Group",
-    source_url:
-      "https://cloud.google.com/blog/topics/threat-intelligence/threat-actor-usage-of-ai-tools",
-    confidence: "Medium",
-    first_seen: "2025-07-28",
-    attack_surface: "Endpoint / EDR",
-    mitre_tactics: ["Execution", "Collection"],
-    mitre_techniques: ["T1059", "T1005"],
-    notes: "Placeholder reference hash pattern for SHA-256 endpoint retro-hunting workflows.",
-    sentinel_kql: `DeviceFileEvents
-| where TimeGenerated > ago(30d)
-| where SHA256 == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-| project TimeGenerated, DeviceName, FileName, FolderPath, InitiatingProcessFileName`,
-  },
 ];
 
 export const CURATED_SHODAN_HUNTS: ShodanHunt[] = [

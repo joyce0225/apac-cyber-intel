@@ -30,12 +30,21 @@ const FEEDS = [
 ];
 
 function decodeEntities(str) {
-  return str
+  return String(str || "")
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'");
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
+}
+
+function stripHtml(raw) {
+  return decodeEntities(raw)
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function classifyAttack(text) {
@@ -110,7 +119,7 @@ function classifyAttackSurface(text, tables = [], attackType = "") {
   ) {
     return "API / LLM Endpoint";
   }
-  return "Endpoint / Kernel";
+  return "Endpoint / EDR";
 }
 
 function inferMitre(text, attackType = "", fallbackTactic = "Execution", fallbackTechnique = "T1059") {
@@ -267,6 +276,38 @@ function normalizeKqlBody(kql) {
   return String(kql || "").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
+function normalizeSentinelKql(rawKql) {
+  let kql = String(rawKql || "").replace(/\bTimestamp\b/g, "TimeGenerated").trim();
+  if (!kql) return kql;
+
+  if (!/\bago\s*\(/i.test(kql)) {
+    const lines = kql.split(/\r?\n/);
+    const firstCodeIdx = lines.findIndex((l) => {
+      const t = l.trim();
+      return t.length > 0 && !t.startsWith("//");
+    });
+
+    if (firstCodeIdx >= 0) {
+      const firstLine = lines[firstCodeIdx].trim();
+      if (/^(let|union)\b/i.test(firstLine)) {
+        kql = `// Sentinel time filter: apply workspace time picker (recommended: TimeGenerated > ago(24h))\n${kql}`;
+      } else {
+        const pipeIdx = lines[firstCodeIdx].indexOf("|");
+        if (pipeIdx > 0) {
+          const tablePart = lines[firstCodeIdx].slice(0, pipeIdx).trimEnd();
+          const restPart = lines[firstCodeIdx].slice(pipeIdx).trimStart();
+          lines.splice(firstCodeIdx, 1, tablePart, "| where TimeGenerated > ago(24h)", restPart);
+        } else {
+          lines.splice(firstCodeIdx + 1, 0, "| where TimeGenerated > ago(24h)");
+        }
+        kql = lines.join("\n");
+      }
+    }
+  }
+
+  return kql;
+}
+
 function extractItems(xml, feed) {
   const items = [];
   const matches = xml.matchAll(/<item[^>]*>([\s\S]*?)<\/item>/g);
@@ -274,6 +315,11 @@ function extractItems(xml, feed) {
     const block = m[1];
     const rawTitle = block.match(/<title><!\[CDATA\[([\s\S]*?)\]\]><\/title>/)?.[1] || block.match(/<title>([\s\S]*?)<\/title>/)?.[1] || "";
     const title = decodeEntities(rawTitle).trim();
+    const rawDesc =
+      block.match(/<description><!\[CDATA\[([\s\S]*?)\]\]><\/description>/)?.[1] ||
+      block.match(/<description[^>]*>([\s\S]*?)<\/description>/)?.[1] ||
+      "";
+    const description = stripHtml(rawDesc).slice(0, 280);
     const url = (block.match(/<link>([\s\S]*?)<\/link>/)?.[1] || "").trim();
     const pub = (block.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1] || block.match(/<dc:date>([\s\S]*?)<\/dc:date>/)?.[1] || "").trim();
     const srcMatch = block.match(/<source[^>]*>([\s\S]*?)<\/source>/)?.[1];
@@ -284,7 +330,7 @@ function extractItems(xml, feed) {
       if (!Number.isNaN(parsed.getTime())) dateStr = parsed.toISOString().slice(0, 10);
     }
     if (title && url) {
-      items.push({ title, url, source, region_hint: feed.region, language: feed.lang, published_at: dateStr });
+      items.push({ title, description, url, source, region_hint: feed.region, language: feed.lang, published_at: dateStr });
     }
   }
   return items.slice(0, 12);
@@ -303,6 +349,7 @@ async function fetchRansomwareLiveAPAC() {
       .slice(0, 25)
       .map((v) => ({
         title: `${v.victim || "Unnamed Organization"} claimed by ${v.group || "Ransomware Group"} (${v.country})`,
+        description: stripHtml(v.description || "").slice(0, 280),
         url: v.post_url || v.website || "https://www.ransomware.live/",
         source: `Ransomware.live (${v.group || "leak"})`,
         region_hint: (v.country || "APAC").toUpperCase(),
@@ -347,9 +394,16 @@ async function main() {
   articles.sort((a, b) => b.published_at.localeCompare(a.published_at));
 
   const incidents = articles.slice(0, 60).map((a, idx) => {
-    const attack_type = classifyAttack(a.title);
-    const attack_surface = classifyAttackSurface(a.title, [], attack_type);
-    const { mitre_tactic, mitre_technique } = inferMitre(a.title, attack_type, "Execution", "T1059");
+    const combinedText = a.description ? `${a.title} ${a.description}` : a.title;
+    const attack_type = classifyAttack(combinedText);
+    const attack_surface = classifyAttackSurface(combinedText, [], attack_type);
+    const { mitre_tactic, mitre_technique } = inferMitre(combinedText, attack_type, "Execution", "T1059");
+    const summary =
+      a.description && a.description.toLowerCase() !== a.title.toLowerCase() && !a.description.startsWith(a.title)
+        ? `${a.title} — ${a.description}`
+        : a.description && a.description.length > a.title.length
+          ? a.description
+          : a.title;
     return {
       id: `APAC-${String(idx + 1).padStart(4, "0")}`,
       victim: a.title.split(" - ")[0].slice(0, 96),
@@ -362,7 +416,7 @@ async function main() {
       severity: classifySeverity(attack_type),
       confidence: 0.82,
       reported_date: a.published_at,
-      summary: a.title,
+      summary,
       articles: [
         {
           title: a.title,
@@ -417,6 +471,7 @@ async function main() {
         vendor_product: `${v.vendorProject || ""} ${v.product || ""}`.trim(),
         name: v.vulnerabilityName || "",
         date_added: v.dateAdded || "",
+        ransomware_use: v.knownRansomwareCampaignUse === "Known",
         source: "CISA KEV",
       }));
       console.log(`[CISA KEV] Loaded ${kevCves.length} latest actively exploited CVEs.`);
@@ -447,8 +502,10 @@ async function main() {
         platform: r.platform || "Microsoft Sentinel",
         family: (r.family || "apac-curated").toLowerCase(),
         attack_surface:
-          r.attack_surface ||
-          classifyAttackSurface(`${r.title} ${r.description} ${r.vuln_rationale}`, r.tables, r.attack_type),
+          r.attack_surface === "Endpoint / Kernel"
+            ? "Endpoint / EDR"
+            : r.attack_surface ||
+              classifyAttackSurface(`${r.title} ${r.description} ${r.vuln_rationale}`, r.tables, r.attack_type),
         research_sources: [],
         linked_cves: [],
       },
@@ -491,8 +548,8 @@ async function main() {
           });
           totalMergedPosts++;
         }
-        // Extract any CVE mentioned directly in the research headline
-        const cveMatches = post.title.match(/CVE-\d{4}-\d{4,7}/gi) || [];
+        // Extract any CVE mentioned directly in the research headline or description
+        const cveMatches = `${post.title} ${post.description || ""}`.match(/CVE-\d{4}-\d{4,7}/gi) || [];
         for (const cve of cveMatches) {
           if (rule && !rule.linked_cves.some((c) => c.cve === cve.toUpperCase())) {
             rule.linked_cves.push({
@@ -518,7 +575,7 @@ async function main() {
     for (const kv of kevCves) {
       const hay = `${kv.vendor_product} ${kv.name}`.toLowerCase();
       if (kws.some((kw) => hay.includes(kw)) && !rule.linked_cves.some((c) => c.cve === kv.cve)) {
-        rule.linked_cves.push(kv);
+        rule.linked_cves.push({ ...kv });
       }
     }
     return {
@@ -539,6 +596,50 @@ async function main() {
     };
   });
 
+  // 3b. Fetch FIRST EPSS scores for top 40 unique CVEs and attach epss_score (0-1) to linked_cves
+  const epssMap = new Map();
+  const uniqueCvesForEpss = Array.from(
+    new Set([
+      ...enrichedBaseRules.flatMap((r) => (r.linked_cves || []).map((c) => c.cve)),
+      ...kevCves.map((k) => k.cve),
+    ])
+  )
+    .filter((c) => /^CVE-\d{4}-\d{4,7}$/i.test(c))
+    .slice(0, 40);
+
+  if (uniqueCvesForEpss.length > 0) {
+    try {
+      const epssUrl = `https://api.first.org/data/v1/epss?cve=${uniqueCvesForEpss.join(",")}`;
+      const epssRes = await fetch(epssUrl, {
+        headers: { "User-Agent": "apac-cyber-intel-seed/0.1" },
+      });
+      if (epssRes.ok) {
+        const epssJson = await epssRes.json();
+        const rows = Array.isArray(epssJson?.data) ? epssJson.data : [];
+        for (const row of rows) {
+          const score = Number.parseFloat(row?.epss);
+          if (row?.cve && Number.isFinite(score) && score >= 0 && score <= 1) {
+            epssMap.set(String(row.cve).toUpperCase(), Number(score.toFixed(5)));
+          }
+        }
+        console.log(`[FIRST EPSS] Loaded EPSS scores for ${epssMap.size}/${uniqueCvesForEpss.length} CVEs.`);
+      } else {
+        console.warn(`[FIRST EPSS] HTTP ${epssRes.status}`);
+      }
+    } catch (err) {
+      console.warn("[FIRST EPSS] Fetch failed:", err.message);
+    }
+  }
+
+  for (const rule of enrichedBaseRules) {
+    for (const cveObj of rule.linked_cves || []) {
+      const score = epssMap.get(String(cveObj.cve || "").toUpperCase());
+      if (typeof score === "number") {
+        cveObj.epss_score = score;
+      }
+    }
+  }
+
   // 4. Fetch ALL KQL detections from offensive-ai-intel and normalize into KqlDetection schema
   const OAI_LIBRARY_URL = "https://raw.githubusercontent.com/fareedfauzi/offensive-ai-intel/main/data/detection-library.json";
   let importedKqlRules = [];
@@ -547,7 +648,12 @@ async function main() {
     if (oaiRes.ok) {
       const oaiData = await oaiRes.json();
       const rawKql = (Array.isArray(oaiData?.rules) ? oaiData.rules : []).filter(
-        (r) => r && r.format === "KQL" && typeof r.rule === "string" && r.rule.trim().length > 0
+        (r) =>
+          r &&
+          r.format === "KQL" &&
+          !/^elastic\b/i.test(String(r.platform || "").trim()) &&
+          typeof r.rule === "string" &&
+          r.rule.trim().length > 0
       );
       importedKqlRules = rawKql.map((r) => {
         const title = String(r.title || r.filename || "Offensive AI KQL Detection").trim();
@@ -555,14 +661,15 @@ async function main() {
         const platform = String(r.platform || "Microsoft Sentinel").trim();
         const family = String(r.family || "general").trim().toLowerCase();
         const category = String(r.category || "Offensive AI Detection").trim();
+        const normalizedKql = normalizeSentinelKql(r.rule);
         const combinedMeta = `${title} ${description}`;
         const attack_type = classifyAttack(combinedMeta);
-        const tables = extractKqlTables(r.rule);
+        const tables = extractKqlTables(normalizedKql);
         const attack_surface = classifyAttackSurface(`${combinedMeta} ${family} ${r.filename || ""}`, tables, attack_type);
         const isCritical = /ransomware|\brce\b|credential|lsass|bypass|exploit/i.test(combinedMeta);
         const severity = isCritical ? "Critical" : "High";
         const { mitre_tactic, mitre_technique } = inferMitre(
-          `${combinedMeta} ${r.rule}`,
+          `${combinedMeta} ${normalizedKql}`,
           attack_type,
           "Execution",
           "T1059"
@@ -589,10 +696,10 @@ async function main() {
           description,
           vuln_rationale: `Offensive AI IR detection targeting ${family} tooling/tradecraft on ${platform} (${tables.join(", ")}).`,
           cve_keywords: [family],
-          kql: r.rule,
+          kql: normalizedKql,
         };
       });
-      console.log(`[Offensive AI Intel] Fetched ${importedKqlRules.length} KQL rules from detection-library.json.`);
+      console.log(`[Offensive AI Intel] Fetched ${importedKqlRules.length} KQL rules from detection-library.json (Elastic excluded).`);
     } else {
       console.warn(`[Offensive AI Intel] HTTP ${oaiRes.status} fetching detection-library.json`);
     }
@@ -686,7 +793,7 @@ async function main() {
   for (const r of allDetections) {
     const p = r.platform || "Microsoft Sentinel";
     platform_breakdown[p] = (platform_breakdown[p] || 0) + 1;
-    const s = r.attack_surface || "Endpoint / Kernel";
+    const s = r.attack_surface || "Endpoint / EDR";
     attack_surface_breakdown[s] = (attack_surface_breakdown[s] || 0) + 1;
   }
 

@@ -5,6 +5,12 @@ import { APAC_COORDS, type BootstrapPayload, type Incident } from "./types.js";
 import { SAMPLE_BOOTSTRAP } from "./data/sample-incidents.js";
 import { SENTINEL_KQL_DETECTIONS, type KqlDetection } from "./data/kql-detections.js";
 import { FALLBACK_IOC_STREAM, type IocEntry, type IocStreamPayload } from "./data/ioc-patterns.js";
+import {
+  buildScopedReconPlaybook,
+  ENDPOINT_HUNT_PHASES,
+  SAMPLE_BURP_NDJSON,
+  triageArtifactText,
+} from "./data/purple-playbooks.js";
 
 interface TableBundle {
   table: string;
@@ -22,9 +28,14 @@ const ctx: {
   kqlRules: KqlDetection[];
   mergedByTable: TableBundle[];
   iocStream: IocStreamPayload;
-  activeTab: "home" | "map" | "kql" | "ioc" | "actors";
+  activeTab: "home" | "map" | "kql" | "ioc" | "actors" | "purple";
   kqlViewMode: "rules" | "tables";
   iocSubTab: "full" | "shodan" | "patterns" | "skills";
+  purpleSubTab: "recon" | "endpoint" | "triage";
+  reconDomain: string;
+  reconOrg: string;
+  reconAsn: string;
+  triageInput: string;
   activeRegion: string;
   activeIncidentSurface: string;
   kqlSearch: string;
@@ -48,6 +59,11 @@ const ctx: {
   activeTab: "home",
   kqlViewMode: "rules",
   iocSubTab: "full",
+  purpleSubTab: "recon",
+  reconDomain: "example.com.hk",
+  reconOrg: "APAC Corp",
+  reconAsn: "AS4515",
+  triageInput: SAMPLE_BURP_NDJSON,
   activeRegion: "ALL",
   activeIncidentSurface: "ALL",
   kqlSearch: "",
@@ -416,9 +432,9 @@ function renderHomeView() {
         <div class="eyebrow">APAC SOC COMMAND • SENTINEL-ONLY STREAM • SYNCED ${esc(verifiedDate)}</div>
         <h1 class="hero-title">Defend at <em>machine</em> speed.</h1>
         <p class="hero-sub">
-          Automated 2-hour ingestion of <strong>${ctx.kqlRules.length.toLocaleString()} Microsoft Sentinel KQL detections</strong>,
+          Automated 30-minute ingestion of <strong>${ctx.kqlRules.length.toLocaleString()} Microsoft Sentinel KQL detections</strong>,
           <strong>${totalIocs.toLocaleString()} live IOCs</strong>, <strong>${totalShodan} Shodan infra hunts</strong>, and
-          <strong>${actors.length} threat-actor / offensive-AI profiles</strong> — deduplicated, MITRE-mapped, and ready to paste into Sentinel.
+          <strong>${actors.length} threat-actor / offensive-AI profiles</strong> — normalized for Sentinel, MITRE-mapped, and paired with Purple-Team playbooks.
         </p>
         <div class="hero-ctas">
           <button class="cta-light" id="heroBrowseKql">
@@ -853,7 +869,29 @@ function renderIocView() {
   });
 }
 
+function toSentinelTactic(raw: string): string {
+  const valid = new Set([
+    "InitialAccess", "Execution", "Persistence", "PrivilegeEscalation", "DefenseEvasion",
+    "CredentialAccess", "Discovery", "LateralMovement", "Collection", "CommandAndControl",
+    "Exfiltration", "Impact", "Reconnaissance", "ResourceDevelopment",
+  ]);
+  const cleaned = (raw || "").split(" / ")[0].replace(/[^A-Za-z]/g, "");
+  return valid.has(cleaned) ? cleaned : "Execution";
+}
+
+function toIsoDuration(val: string | undefined, fallback: string): string {
+  if (!val) return fallback;
+  const m = val.trim().match(/^(\d+)\s*([mhd])$/i);
+  if (!m) return fallback;
+  const n = m[1];
+  const u = m[2].toLowerCase();
+  if (u === "m") return `PT${n}M`;
+  if (u === "h") return `PT${n}H`;
+  return `P${n}D`;
+}
+
 function exportSentinelArm(rule: KqlDetection) {
+  const tech = (rule.mitre_technique || "T1059").match(/T\d{4}(?:\.\d{3})?/)?.[0] || "T1059";
   const arm = {
     $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
     contentVersion: "1.0.0.0",
@@ -871,12 +909,17 @@ function exportSentinelArm(rule: KqlDetection) {
           severity: rule.severity === "Critical" ? "High" : rule.severity,
           enabled: true,
           query: rule.kql,
-          queryFrequency: "PT1H",
-          queryPeriod: "PT24H",
+          queryFrequency: toIsoDuration(rule.query_frequency, "PT1H"),
+          queryPeriod: toIsoDuration(rule.query_period, "PT24H"),
           triggerOperator: "GreaterThan",
           triggerThreshold: 0,
-          tactics: [rule.mitre_tactic.split(" / ")[0]],
-          techniques: [rule.mitre_technique.split(" / ")[0]],
+          tactics: [toSentinelTactic(rule.mitre_tactic)],
+          techniques: [tech],
+          entityMappings: [
+            { entityType: "Host", fieldMappings: [{ identifier: "HostName", columnName: "DeviceName" }] },
+            { entityType: "Account", fieldMappings: [{ identifier: "Name", columnName: "AccountName" }] },
+            { entityType: "IP", fieldMappings: [{ identifier: "Address", columnName: "IPAddress" }] },
+          ],
         },
       },
     ],
@@ -953,7 +996,13 @@ function renderKqlView() {
             const research = rule.research_sources || [];
             const cves = rule.linked_cves || [];
             const cveHtml = cves.length
-              ? `<div class="inc-tags">${cves.map((c) => `<a class="tag" style="color:#fca5a5;border-color:rgba(239,68,68,0.4);text-decoration:none;" href="https://nvd.nist.gov/vuln/detail/${esc(c.cve)}" target="_blank" rel="noopener">${esc(c.cve)}</a>`).join("")}</div>`
+              ? `<div class="inc-tags">${cves
+                  .map((c) => {
+                    const epss = typeof c.epss_score === "number" ? ` • EPSS ${(c.epss_score * 100).toFixed(1)}%` : "";
+                    const rw = c.ransomware_use ? " • KEV-Ransomware" : "";
+                    return `<a class="tag" style="color:#fca5a5;border-color:rgba(239,68,68,0.4);text-decoration:none;" href="https://nvd.nist.gov/vuln/detail/${esc(c.cve)}" target="_blank" rel="noopener" title="${esc(c.vendor_product)}: ${esc(c.name)}">${esc(c.cve)}${epss}${rw}</a>`;
+                  })
+                  .join("")}</div>`
               : "";
             const linkedHtml = matched.length
               ? `<details class="linked-box"><summary>Linked APAC Incidents (${matched.length})</summary><div class="linked-list">${matched.map((inc) => `<div class="linked-item"><span class="tag">${esc(inc.country_region)}</span><span class="linked-date">${esc(inc.reported_date)}</span><a href="${esc(inc.articles?.[0]?.url || "#")}" target="_blank" rel="noopener">${esc(inc.victim)}</a></div>`).join("")}</div></details>`
@@ -1165,6 +1214,197 @@ analysisWorker.onmessage = (e: MessageEvent<{ byAttack: Record<string, number> }
   }
 };
 
+function renderPurpleView() {
+  const root = document.getElementById("mainContent")!;
+  let bodyHtml = "";
+
+  if (ctx.purpleSubTab === "recon") {
+    const pb = buildScopedReconPlaybook(ctx.reconDomain || "example.com.hk", ctx.reconOrg, ctx.reconAsn);
+    bodyHtml = `
+      <div class="filter-bar">
+        <input class="search-box" id="reconDomainIn" value="${esc(ctx.reconDomain)}" placeholder="Authorized Target Domain (e.g. corp.com.hk)" />
+        <input class="search-box" id="reconOrgIn" value="${esc(ctx.reconOrg)}" placeholder="Org Name (optional)" />
+        <input class="search-box" id="reconAsnIn" value="${esc(ctx.reconAsn)}" placeholder="ASN (e.g. AS4515)" />
+        <button class="btn-sm btn-accent" id="reconApplyBtn">Generate Scoped Playbook</button>
+      </div>
+      <div class="inc-tags" style="margin-bottom:12px;">
+        <span class="tag tag-surface">Root Label: ${esc(pb.root_label)}</span>
+        <span class="tag">${pb.bucket_candidates.length} APAC Bucket Candidates</span>
+        <span class="tag">${pb.shodan_dorks.length} Scoped Shodan/Censys Dorks</span>
+      </div>
+      ${pb.steps
+        .map(
+          (st) => `
+        <div class="inc-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div class="inc-title">${esc(st.phase)} • ${esc(st.title)}</div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn-sm copy-recon-cmd" data-id="${esc(st.id)}">Copy Command</button>
+              <button class="btn-sm copy-recon-kql" data-id="${esc(st.id)}">Copy Sentinel KQL</button>
+            </div>
+          </div>
+          <div class="inc-tags">
+            <span class="tag tag-surface">${esc(st.attack_surface)}</span>
+            <span class="tag tag-mitre">${esc(st.mitre_techniques.join(", "))}</span>
+            <span class="tag">${esc(st.authorization_scope)}</span>
+          </div>
+          <div class="inc-summary">${esc(st.description)}</div>
+          <pre class="kql-code">// Authorized Command (${esc(st.skill_source)})\n${esc(st.command)}\n\n// Paired Microsoft Sentinel Counter-Detection\n${esc(st.sentinel_kql)}</pre>
+        </div>`
+        )
+        .join("")}
+      <div class="inc-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div class="inc-title">Scoped Shodan / Censys / urlscan Dorks (${pb.shodan_dorks.length})</div>
+          <button class="btn-sm" id="copyAllScopedDorks">Copy All Dorks</button>
+        </div>
+        <pre class="kql-code">${pb.shodan_dorks.map((d) => `[${d.platform}] ${d.query}   // ${d.label}`).join("\n")}</pre>
+      </div>`;
+  } else if (ctx.purpleSubTab === "endpoint") {
+    bodyHtml = ENDPOINT_HUNT_PHASES.map(
+      (ph) => `
+      <div class="inc-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div class="inc-title">Phase ${ph.phase}: ${esc(ph.name)} (${esc(ph.id)})</div>
+          <div style="display:flex;gap:6px;">
+            <button class="btn-sm copy-ep-win" data-id="${esc(ph.id)}">Copy Win Cmd</button>
+            <button class="btn-sm copy-ep-nix" data-id="${esc(ph.id)}">Copy Linux/macOS</button>
+            <button class="btn-sm copy-ep-kql" data-id="${esc(ph.id)}">Copy Sentinel KQL</button>
+          </div>
+        </div>
+        <div class="inc-tags">
+          <span class="tag tag-mitre">MITRE: ${esc(ph.mitre_techniques.join(", "))}</span>
+          <span class="tag">Tables: ${esc(ph.sentinel_tables.join(", "))}</span>
+          <span class="tag">T1 Coverage: ${ph.t1_coverage_pct}% • T2: ${ph.t2_coverage_pct}%</span>
+        </div>
+        <div class="inc-summary"><strong>Blind Spots (T1):</strong> ${esc(ph.blind_spots.t1_only)}</div>
+        <pre class="kql-code">// Windows Read-Only Hunt\n${esc(ph.windows_cmd)}\n\n// Linux / macOS Read-Only Hunt\n${esc(ph.linux_macos_cmd)}\n\n// Microsoft Sentinel KQL\n${esc(ph.sentinel_kql)}</pre>
+      </div>`
+    ).join("");
+  } else {
+    const res = triageArtifactText(ctx.triageInput);
+    bodyHtml = `
+      <div class="inc-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div class="inc-title">Offline Burp NDJSON &amp; Header-Harvest Triage (100% In-Browser • Zero Upload)</div>
+          <div style="display:flex;gap:6px;">
+            <button class="btn-sm" id="loadSampleBurp">Load Sample NDJSON</button>
+            <button class="btn-sm btn-accent" id="runTriageBtn">Run Triage</button>
+          </div>
+        </div>
+        <textarea id="triageTextarea" class="search-box" style="width:100%;min-height:130px;font-family:monospace;">${esc(ctx.triageInput)}</textarea>
+        <div class="inc-tags" style="margin-top:10px;">
+          <span class="tag">Parsed: ${res.parsed_records}</span>
+          <span class="tag tag-new">Actionable: ${res.summary.actionable}</span>
+          <span class="tag tag-family">Needs Info: ${res.summary.needs_verification}</span>
+          <span class="tag">Noise Filtered: ${res.summary.noise_filtered}</span>
+          <span class="tag">Tentative Flagged: ${res.summary.tentative_flagged}</span>
+        </div>
+      </div>
+      ${res.findings
+        .map(
+          (f) => `
+        <div class="inc-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div class="inc-title">[${esc(f.verdict.toUpperCase())}] ${esc(f.title)}</div>
+            <button class="btn-sm copy-triage-kql" data-id="${esc(f.id)}">Copy Sentinel KQL</button>
+          </div>
+          <div class="inc-tags">
+            <span class="tag">Impact: ${esc(f.impact_severity)}</span>
+            <span class="tag">Confidence: ${esc(f.confidence)}</span>
+            <span class="tag tag-surface">${esc(f.attack_surface)}</span>
+            <span class="tag tag-mitre">${esc(f.mitre_techniques.join(", "))}</span>
+            <span class="tag">Tables: ${esc(f.recommended_sentinel_tables.join(", "))}</span>
+          </div>
+          <div class="inc-summary">${esc(f.target)} — ${esc(f.rationale)}</div>
+          <pre class="kql-code">${esc(f.sentinel_kql)}</pre>
+        </div>`
+        )
+        .join("")}`;
+  }
+
+  root.innerHTML = `
+    <div class="container">
+      <div class="stream-banner">
+        <div><strong>Purple Team &amp; Authorized Recon Hub</strong> — Infused from <code>external-enumeration</code>, <code>cloud-bucket-brute</code>, <code>endpoint-threat-hunt</code>, <code>burpsuite-project-parser</code> &amp; <code>free-triager</code></div>
+      </div>
+      <section class="panel">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+          <h2 style="margin:0;">Authorized Offensive-to-Sentinel Playbooks</h2>
+          <div class="nav-tabs">
+            <button class="pill ${ctx.purpleSubTab === "recon" ? "active" : ""}" id="subRecon">External ASM &amp; APAC Buckets</button>
+            <button class="pill ${ctx.purpleSubTab === "endpoint" ? "active" : ""}" id="subEndpoint">Endpoint 8-Phase Hunt (${ENDPOINT_HUNT_PHASES.length})</button>
+            <button class="pill ${ctx.purpleSubTab === "triage" ? "active" : ""}" id="subTriage">Offline Burp / Recon Triage</button>
+          </div>
+        </div>
+        ${bodyHtml}
+      </section>
+    </div>
+  `;
+
+  document.getElementById("subRecon")?.addEventListener("click", () => { ctx.purpleSubTab = "recon"; renderPurpleView(); });
+  document.getElementById("subEndpoint")?.addEventListener("click", () => { ctx.purpleSubTab = "endpoint"; renderPurpleView(); });
+  document.getElementById("subTriage")?.addEventListener("click", () => { ctx.purpleSubTab = "triage"; renderPurpleView(); });
+
+  document.getElementById("reconApplyBtn")?.addEventListener("click", () => {
+    ctx.reconDomain = (document.getElementById("reconDomainIn") as HTMLInputElement)?.value.trim() || "example.com.hk";
+    ctx.reconOrg = (document.getElementById("reconOrgIn") as HTMLInputElement)?.value.trim() || "";
+    ctx.reconAsn = (document.getElementById("reconAsnIn") as HTMLInputElement)?.value.trim() || "";
+    renderPurpleView();
+  });
+
+  if (ctx.purpleSubTab === "recon") {
+    const pb = buildScopedReconPlaybook(ctx.reconDomain || "example.com.hk", ctx.reconOrg, ctx.reconAsn);
+    document.querySelectorAll(".copy-recon-cmd").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const st = pb.steps.find((x) => x.id === btn.getAttribute("data-id"));
+        if (st) copyText(st.command, btn as HTMLElement);
+      })
+    );
+    document.querySelectorAll(".copy-recon-kql").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const st = pb.steps.find((x) => x.id === btn.getAttribute("data-id"));
+        if (st) copyText(st.sentinel_kql, btn as HTMLElement);
+      })
+    );
+    document.getElementById("copyAllScopedDorks")?.addEventListener("click", (e) =>
+      copyText(pb.shodan_dorks.map((d) => `[${d.platform}] ${d.query}`).join("\n"), e.target as HTMLElement)
+    );
+  } else if (ctx.purpleSubTab === "endpoint") {
+    document.querySelectorAll(".copy-ep-win").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const ph = ENDPOINT_HUNT_PHASES.find((x) => x.id === btn.getAttribute("data-id"));
+        if (ph) copyText(ph.windows_cmd, btn as HTMLElement);
+      })
+    );
+    document.querySelectorAll(".copy-ep-nix").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const ph = ENDPOINT_HUNT_PHASES.find((x) => x.id === btn.getAttribute("data-id"));
+        if (ph) copyText(ph.linux_macos_cmd, btn as HTMLElement);
+      })
+    );
+    document.querySelectorAll(".copy-ep-kql").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const ph = ENDPOINT_HUNT_PHASES.find((x) => x.id === btn.getAttribute("data-id"));
+        if (ph) copyText(ph.sentinel_kql, btn as HTMLElement);
+      })
+    );
+  } else {
+    document.getElementById("loadSampleBurp")?.addEventListener("click", () => { ctx.triageInput = SAMPLE_BURP_NDJSON; renderPurpleView(); });
+    document.getElementById("runTriageBtn")?.addEventListener("click", () => {
+      ctx.triageInput = (document.getElementById("triageTextarea") as HTMLTextAreaElement)?.value || "";
+      renderPurpleView();
+    });
+    const res = triageArtifactText(ctx.triageInput);
+    document.querySelectorAll(".copy-triage-kql").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const f = res.findings.find((x) => x.id === btn.getAttribute("data-id"));
+        if (f) copyText(f.sentinel_kql, btn as HTMLElement);
+      })
+    );
+  }
+}
+
 function renderShell() {
   const app = document.getElementById("app")!;
   const newKqlCount = ctx.kqlRules.filter((r) => r.is_new).length;
@@ -1181,6 +1421,7 @@ function renderShell() {
         <button class="tab-btn ${ctx.activeTab === "kql" ? "active" : ""}" id="tabKql">Sentinel KQL (${ctx.kqlRules.length})${newKqlCount ? ` • ${newKqlCount} NEW` : ""}</button>
         <button class="tab-btn ${ctx.activeTab === "ioc" ? "active" : ""}" id="tabIoc">Full IOC List &amp; Shodan (${ctx.iocStream.iocs.length})</button>
         <button class="tab-btn ${ctx.activeTab === "actors" ? "active" : ""}" id="tabActors">Threat Actors &amp; Infra (${actorCount})</button>
+        <button class="tab-btn ${ctx.activeTab === "purple" ? "active" : ""}" id="tabPurple">Purple Team &amp; Recon</button>
         <button class="tab-btn ${ctx.activeTab === "map" ? "active" : ""}" id="tabMap">APAC Map (${ctx.payload.incidents.length})</button>
       </div>
     </header>
@@ -1192,12 +1433,14 @@ function renderShell() {
   document.getElementById("tabKql")?.addEventListener("click", () => { ctx.activeTab = "kql"; renderShell(); });
   document.getElementById("tabIoc")?.addEventListener("click", () => { ctx.activeTab = "ioc"; renderShell(); });
   document.getElementById("tabActors")?.addEventListener("click", () => { ctx.activeTab = "actors"; renderShell(); });
+  document.getElementById("tabPurple")?.addEventListener("click", () => { ctx.activeTab = "purple"; renderShell(); });
   document.getElementById("tabMap")?.addEventListener("click", () => { ctx.activeTab = "map"; renderShell(); });
 
   if (ctx.activeTab === "home") renderHomeView();
   else if (ctx.activeTab === "kql") renderKqlView();
   else if (ctx.activeTab === "ioc") renderIocView();
   else if (ctx.activeTab === "actors") renderActorsView();
+  else if (ctx.activeTab === "purple") renderPurpleView();
   else renderMapView();
 }
 

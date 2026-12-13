@@ -21,6 +21,8 @@ export interface LinkedCveRef {
   name: string;
   date_added: string;
   source: "CISA KEV" | "Observed Feed";
+  epss_score?: number;
+  ransomware_use?: boolean;
 }
 
 export interface KqlDetection {
