@@ -48,6 +48,8 @@ export interface KqlDetection {
   linked_incidents?: LinkedIncidentRef[];
   research_sources?: ResearchSourceRef[];
   linked_cves?: LinkedCveRef[];
+  is_new?: boolean;
+  first_seen_at?: string;
 }
 
 export const SENTINEL_KQL_DETECTIONS: KqlDetection[] = [

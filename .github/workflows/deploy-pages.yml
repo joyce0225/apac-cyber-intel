@@ -4,7 +4,7 @@ on:
   push:
     branches: ["main"]
   schedule:
-    - cron: "0 */6 * * *"
+    - cron: "0 */2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -30,6 +30,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Sync live APAC RSS, CERTs, CISA KEV & 1054+ Offensive AI KQL
+        env:
+          NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}
         run: npm run seed:rss
       - name: Extract IOCs, Shodan Hunts & MITRE Attack Patterns
         run: npm run seed:iocs

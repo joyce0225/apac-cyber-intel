@@ -625,6 +625,61 @@ async function main() {
     allDetections.push(ruleId === rule.id ? rule : { ...rule, id: ruleId });
   }
 
+  // 5b. Diff against previous live kql-stream.json so brand-new KQL rules get tagged `is_new: true`
+  const NEW_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+  const nowMs = Date.now();
+  const nowIso = payload.meta.generated_at;
+  const prevFirstSeen = new Map();
+  let hadPrevBaseline = false;
+  const prevUrl = process.env.PREV_KQL_STREAM_URL || "https://joyce0225.github.io/apac-cyber-intel/kql-stream.json";
+  try {
+    const pRes = await fetch(prevUrl, { headers: { "User-Agent": "apac-cyber-intel-seed/0.1" } });
+    if (pRes.ok) {
+      const pJson = await pRes.json();
+      if (Array.isArray(pJson?.detections) && pJson.detections.length > 0) {
+        hadPrevBaseline = true;
+        const fallbackBaseline = new Date(nowMs - 14 * 24 * 60 * 60 * 1000).toISOString();
+        for (const d of pJson.detections) {
+          if (d?.id) prevFirstSeen.set(d.id, d.first_seen_at || fallbackBaseline);
+        }
+        console.log(`[KQL Diff] Loaded ${prevFirstSeen.size} previously known KQL IDs from live stream.`);
+      }
+    }
+  } catch (err) {
+    console.warn("[KQL Diff] Could not fetch previous live kql-stream.json:", err.message);
+  }
+
+  const brandNewThisRun = [];
+  for (const r of allDetections) {
+    if (hadPrevBaseline) {
+      if (prevFirstSeen.has(r.id)) {
+        r.first_seen_at = prevFirstSeen.get(r.id);
+        r.is_new = nowMs - new Date(r.first_seen_at).getTime() <= NEW_WINDOW_MS;
+      } else {
+        r.first_seen_at = nowIso;
+        r.is_new = true;
+        brandNewThisRun.push(r);
+      }
+    } else {
+      r.first_seen_at = nowIso;
+      r.is_new = false;
+    }
+  }
+
+  // Sort NEW rules to the very top (newest first), then curated rules, then Critical/High
+  allDetections.sort((a, b) => {
+    if (Boolean(a.is_new) !== Boolean(b.is_new)) return a.is_new ? -1 : 1;
+    if (a.is_new && b.is_new && a.first_seen_at !== b.first_seen_at) {
+      return (b.first_seen_at || "").localeCompare(a.first_seen_at || "");
+    }
+    const aCur = a.id.startsWith("OAI-") ? 1 : 0;
+    const bCur = b.id.startsWith("OAI-") ? 1 : 0;
+    if (aCur !== bCur) return aCur - bCur;
+    return 0;
+  });
+
+  const newRules = allDetections.filter((r) => r.is_new);
+
   // Compute platform & attack_surface breakdowns
   const platform_breakdown = {};
   const attack_surface_breakdown = {};
@@ -648,8 +703,9 @@ async function main() {
   const merged_by_table = Array.from(tableGroups.entries())
     .sort((a, b) => b[1].length - a[1].length)
     .map(([table, rules]) => {
-      // Prioritize curated APAC/Elastic rules first, then Critical, then High
+      // Prioritize NEW rules, then curated APAC/Elastic rules, then Critical/High
       const prioritized = [...rules].sort((a, b) => {
+        if (Boolean(a.is_new) !== Boolean(b.is_new)) return a.is_new ? -1 : 1;
         const aCurated = a.id.startsWith("OAI-") ? 1 : 0;
         const bCurated = b.id.startsWith("OAI-") ? 1 : 0;
         if (aCurated !== bCurated) return aCurated - bCurated;
@@ -686,6 +742,10 @@ async function main() {
     imported_oai_kql_count: importedKqlRules.length,
     merged_research_reports: totalMergedPosts,
     cisa_kev_loaded: kevCves.length,
+    new_window_days: 7,
+    new_count: newRules.length,
+    new_this_run_count: brandNewThisRun.length,
+    new_rule_ids: newRules.map((r) => r.id),
     platform_breakdown,
     attack_surface_breakdown,
     count: allDetections.length,
@@ -696,8 +756,27 @@ async function main() {
   fs.writeFileSync(kqlOutPath, JSON.stringify(kqlPayload), "utf-8");
   const sizeBytes = fs.statSync(kqlOutPath).size;
   console.log(
-    `Wrote ${allDetections.length} deduplicated KQL rules (${enrichedBaseRules.length} curated + ${importedKqlRules.length} OAI imported, ${duplicateBodiesSkipped} dupes skipped, ${totalMergedPosts} merged vendor reports, ${kevCves.length} CISA KEV CVEs) + ${merged_by_table.length} table bundles to public/kql-stream.json (${(sizeBytes / (1024 * 1024)).toFixed(2)} MB)`
+    `Wrote ${allDetections.length} deduplicated KQL rules (${newRules.length} NEW, ${brandNewThisRun.length} brand-new this run) + ${merged_by_table.length} table bundles to public/kql-stream.json (${(sizeBytes / (1024 * 1024)).toFixed(2)} MB)`
   );
+
+  // Optional webhook notification (Teams / Slack / Discord / Sentinel Logic App) when brand-new KQL rules arrive
+  if (brandNewThisRun.length > 0 && process.env.NOTIFY_WEBHOOK_URL) {
+    try {
+      const summaryLines = brandNewThisRun.slice(0, 10).map((r) => `• [${r.id}] ${r.title} (${r.attack_surface} | ${r.mitre_technique})`);
+      await fetch(process.env.NOTIFY_WEBHOOK_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: `🆕 ${brandNewThisRun.length} new Microsoft Sentinel KQL detection(s) synced to APAC Cyber Intel:\n${summaryLines.join("\n")}\nhttps://joyce0225.github.io/apac-cyber-intel/`,
+          new_count: brandNewThisRun.length,
+          detections: brandNewThisRun.slice(0, 10).map((r) => ({ id: r.id, title: r.title, attack_surface: r.attack_surface, mitre_technique: r.mitre_technique, tables: r.tables })),
+        }),
+      });
+      console.log(`[Webhook] Sent notification for ${brandNewThisRun.length} brand-new KQL rules.`);
+    } catch (err) {
+      console.warn("[Webhook] Notification failed:", err.message);
+    }
+  }
 
   if (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN) {
     const redis = new Redis({
