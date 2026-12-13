@@ -230,6 +230,177 @@ function groupThreatActors() {
   );
 }
 
+let orbitalAnimId = 0;
+
+function startOrbitalCanvas() {
+  if (orbitalAnimId) cancelAnimationFrame(orbitalAnimId);
+  const canvas = document.getElementById("orbitalCanvas") as HTMLCanvasElement | null;
+  if (!canvas) return;
+  const c = canvas.getContext("2d");
+  if (!c) return;
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const resize = () => {
+    const rect = canvas.getBoundingClientRect();
+    canvas.width = Math.max(300, Math.floor(rect.width * dpr));
+    canvas.height = Math.max(300, Math.floor(rect.height * dpr));
+  };
+  resize();
+
+  const stars = Array.from({ length: 55 }, () => ({
+    x: Math.random(),
+    y: Math.random(),
+    r: Math.random() * 1.3 + 0.3,
+    a: Math.random() * 0.6 + 0.2,
+  }));
+
+  // 3D wireframe sphere vertices (latitude/longitude rings)
+  const drawWireOrb = (cx: number, cy: number, radius: number, t: number, color: string, coreColor: string, tilt: number) => {
+    // Outer soft bloom
+    const grad = c.createRadialGradient(cx, cy, radius * 0.1, cx, cy, radius * 2.4);
+    grad.addColorStop(0, coreColor);
+    grad.addColorStop(0.45, color + "55");
+    grad.addColorStop(1, color + "00");
+    c.fillStyle = grad;
+    c.beginPath();
+    c.arc(cx, cy, radius * 2.4, 0, Math.PI * 2);
+    c.fill();
+
+    // Tilted orbital rings
+    c.save();
+    c.translate(cx, cy);
+    c.rotate(tilt);
+    c.strokeStyle = color + "45";
+    c.lineWidth = 1 * dpr;
+    c.beginPath();
+    c.ellipse(0, 0, radius * 2.1, radius * 0.72, 0, 0, Math.PI * 2);
+    c.stroke();
+    c.strokeStyle = "#f59e0b35";
+    c.beginPath();
+    c.ellipse(0, 0, radius * 2.55, radius * 0.95, 0.25, 0, Math.PI * 2);
+    c.stroke();
+    c.restore();
+
+    // Rotating 3D geodesic wireframe lines
+    c.save();
+    c.strokeStyle = coreColor;
+    c.lineWidth = 0.85 * dpr;
+    for (let i = 0; i < 6; i++) {
+      const ang = t * 0.55 + (i * Math.PI) / 6;
+      c.beginPath();
+      c.ellipse(cx, cy, Math.abs(Math.cos(ang)) * radius, radius, 0, 0, Math.PI * 2);
+      c.stroke();
+    }
+    for (let j = -2; j <= 2; j++) {
+      const yOff = (j / 3) * radius;
+      const rLat = Math.sqrt(Math.max(0, radius * radius - yOff * yOff));
+      c.beginPath();
+      c.ellipse(cx, cy + yOff, rLat, rLat * 0.25, 0, 0, Math.PI * 2);
+      c.stroke();
+    }
+    c.restore();
+  };
+
+  let t = 0;
+  const frame = () => {
+    if (!document.getElementById("orbitalCanvas")) return;
+    t += 0.016;
+    const w = canvas.width;
+    const h = canvas.height;
+    c.clearRect(0, 0, w, h);
+
+    // Perspective horizon grid
+    c.strokeStyle = "rgba(148, 163, 184, 0.08)";
+    c.lineWidth = 1 * dpr;
+    const horizon = h * 0.72;
+    for (let i = 0; i < 7; i++) {
+      const y = horizon + Math.pow(i / 6, 1.5) * (h - horizon);
+      c.beginPath();
+      c.moveTo(0, y);
+      c.lineTo(w, y);
+      c.stroke();
+    }
+    for (let i = -4; i <= 4; i++) {
+      c.beginPath();
+      c.moveTo(w * 0.5 + i * w * 0.06, horizon);
+      c.lineTo(w * 0.5 + i * w * 0.26, h);
+      c.stroke();
+    }
+
+    // Starfield
+    for (const s of stars) {
+      c.fillStyle = `rgba(226, 232, 240, ${s.a * (0.65 + 0.35 * Math.sin(t * 2 + s.x * 10))})`;
+      c.beginPath();
+      c.arc(s.x * w, s.y * h * 0.75, s.r * dpr, 0, Math.PI * 2);
+      c.fill();
+    }
+
+    const pts = [
+      { x: w * 0.28, y: h * 0.17, color: "#38bdf8", core: "#e0f2fe", tilt: -0.25 },
+      { x: w * 0.73, y: h * 0.36, color: "#38bdf8", core: "#e0f2fe", tilt: 0.24 },
+      { x: w * 0.29, y: h * 0.63, color: "#f59e0b", core: "#fef3c7", tilt: -0.14 },
+      { x: w * 0.72, y: h * 0.75, color: "#38bdf8", core: "#e0f2fe", tilt: 0.18 },
+    ];
+
+    // Golden floor halo under node 03 DETECT
+    const haloGrad = c.createRadialGradient(pts[2].x, pts[2].y + 42 * dpr, 8 * dpr, pts[2].x, pts[2].y + 42 * dpr, 125 * dpr);
+    haloGrad.addColorStop(0, "rgba(245, 158, 11, 0.22)");
+    haloGrad.addColorStop(0.65, "rgba(245, 158, 11, 0.45)");
+    haloGrad.addColorStop(0.8, "rgba(251, 191, 36, 0.1)");
+    haloGrad.addColorStop(1, "rgba(245, 158, 11, 0)");
+    c.save();
+    c.scale(1, 0.38);
+    c.fillStyle = haloGrad;
+    c.beginPath();
+    c.arc(pts[2].x, (pts[2].y + 42 * dpr) / 0.38, 125 * dpr, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+
+    // Glowing Bezier trajectories + comet streaks
+    const segs: [number, number, string][] = [
+      [0, 1, "#38bdf8"],
+      [1, 2, "#fbbf24"],
+      [2, 3, "#38bdf8"],
+    ];
+    segs.forEach(([i, j, col], idx) => {
+      const a = pts[i];
+      const b = pts[j];
+      const cx1 = (a.x + b.x) * 0.5;
+      const cy1 = a.y + (b.y - a.y) * 0.15;
+      c.save();
+      c.strokeStyle = col + "66";
+      c.lineWidth = 1.6 * dpr;
+      c.setLineDash([5 * dpr, 7 * dpr]);
+      c.lineDashOffset = -t * 32;
+      c.beginPath();
+      c.moveTo(a.x, a.y);
+      c.quadraticCurveTo(cx1, cy1, b.x, b.y);
+      c.stroke();
+      c.restore();
+
+      // Moving comet head along quadratic Bezier
+      const u = (t * 0.38 + idx * 0.33) % 1;
+      const px = (1 - u) * (1 - u) * a.x + 2 * (1 - u) * u * cx1 + u * u * b.x;
+      const py = (1 - u) * (1 - u) * a.y + 2 * (1 - u) * u * cy1 + u * u * b.y;
+      const cg = c.createRadialGradient(px, py, 1, px, py, 12 * dpr);
+      cg.addColorStop(0, "#ffffff");
+      cg.addColorStop(0.4, col);
+      cg.addColorStop(1, col + "00");
+      c.fillStyle = cg;
+      c.beginPath();
+      c.arc(px, py, 12 * dpr, 0, Math.PI * 2);
+      c.fill();
+    });
+
+    // Draw all 4 3D wireframe orbs
+    const baseR = Math.min(w, h) * 0.056;
+    pts.forEach((p, idx) => drawWireOrb(p.x, p.y, idx === 2 ? baseR * 1.15 : baseR, t + idx, p.color, p.core, p.tilt));
+
+    orbitalAnimId = requestAnimationFrame(frame);
+  };
+  frame();
+}
+
 function renderHomeView() {
   const root = document.getElementById("mainContent")!;
   const newKqlCount = ctx.kqlRules.filter((r) => r.is_new).length;
@@ -257,71 +428,31 @@ function renderHomeView() {
           <button class="cta-dark" id="heroOpenActors">Threat Actors &amp; Infra (${actors.length})</button>
         </div>
         <div class="live-ticker">
-          <span><span class="tag tag-new">AUTO-SYNC 2H</span></span>
+          <span><span class="tag tag-new">AUTO-SYNC 30M</span></span>
           <span><strong>${newKqlCount}</strong> NEW KQL (7d)</span>
           <span><strong>${ctx.payload.incidents.length}</strong> APAC Incidents</span>
           <span><strong>${ctx.iocStream.attack_patterns.length}</strong> MITRE Patterns</span>
         </div>
       </div>
 
-      <div class="orbital-card">
-        <svg class="orbital-svg" viewBox="0 0 460 370" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <defs>
-            <radialGradient id="gBlue" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stop-color="#bae6fd" stop-opacity="1"/>
-              <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.65"/>
-              <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
-            </radialGradient>
-            <radialGradient id="gGold" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stop-color="#fef08a" stop-opacity="1"/>
-              <stop offset="55%" stop-color="#f59e0b" stop-opacity="0.7"/>
-              <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
-            </radialGradient>
-          </defs>
-
-          <!-- Animated connector paths -->
-          <path class="flow-line" d="M125 78 C220 82, 240 135, 330 150" stroke="#38bdf8" stroke-width="2" opacity="0.85"/>
-          <path class="flow-line" d="M330 150 C250 185, 225 225, 135 250" stroke="#f59e0b" stroke-width="2" opacity="0.85"/>
-          <path class="flow-line" d="M135 250 C225 268, 255 295, 325 312" stroke="#38bdf8" stroke-width="2" opacity="0.85"/>
-
-          <!-- 01 INGEST -->
-          <g class="node-glow" style="cursor:pointer" id="nodeIngest">
-            <ellipse cx="125" cy="78" rx="52" ry="22" stroke="#38bdf8" stroke-opacity="0.35" transform="rotate(-14 125 78)"/>
-            <circle cx="125" cy="78" r="28" fill="url(#gBlue)"/>
-            <circle cx="125" cy="78" r="14" stroke="#e0f2fe" stroke-width="1.2" fill="rgba(56,189,248,0.25)"/>
-            <text x="125" y="118" text-anchor="middle" fill="#94a3b8" font-family="monospace" font-size="10" letter-spacing="2">01 INGEST</text>
-            <rect x="65" y="126" width="120" height="22" rx="11" fill="#0f172a" stroke="#1e293b"/>
-            <text x="125" y="140" text-anchor="middle" fill="#7dd3fc" font-family="monospace" font-size="11">feeds ${totalArticles.toLocaleString()}</text>
-          </g>
-
-          <!-- 02 EXTRACT -->
-          <g class="node-glow" style="cursor:pointer" id="nodeExtract">
-            <ellipse cx="330" cy="150" rx="56" ry="24" stroke="#38bdf8" stroke-opacity="0.35" transform="rotate(14 330 150)"/>
-            <circle cx="330" cy="150" r="30" fill="url(#gBlue)"/>
-            <circle cx="330" cy="150" r="15" stroke="#e0f2fe" stroke-width="1.2" fill="rgba(56,189,248,0.25)"/>
-            <text x="330" y="192" text-anchor="middle" fill="#94a3b8" font-family="monospace" font-size="10" letter-spacing="2">02 EXTRACT</text>
-            <rect x="262" y="200" width="136" height="22" rx="11" fill="#0f172a" stroke="#f59e0b" stroke-opacity="0.6"/>
-            <text x="330" y="214" text-anchor="middle" fill="#fcd34d" font-family="monospace" font-size="11">iocs ${totalIocs.toLocaleString()} • shodan ${totalShodan}</text>
-          </g>
-
-          <!-- 03 DETECT -->
-          <g class="node-glow" style="cursor:pointer" id="nodeDetect">
-            <ellipse cx="135" cy="250" rx="68" ry="26" stroke="#f59e0b" stroke-opacity="0.55"/>
-            <circle cx="135" cy="250" r="32" fill="url(#gGold)"/>
-            <circle cx="135" cy="250" r="15" stroke="#fef9c3" stroke-width="1.3" fill="rgba(245,158,11,0.35)"/>
-            <text x="135" y="294" text-anchor="middle" fill="#fde68a" font-family="monospace" font-size="10" letter-spacing="2">03 DETECT</text>
-            <rect x="64" y="302" width="142" height="22" rx="11" fill="#0f172a" stroke="#1e293b"/>
-            <text x="135" y="316" text-anchor="middle" fill="#7dd3fc" font-family="monospace" font-size="11">kql ${ctx.kqlRules.length.toLocaleString()} (${newKqlCount} new)</text>
-          </g>
-
-          <!-- 04 RESPOND -->
-          <g class="node-glow" style="cursor:pointer" id="nodeRespond">
-            <ellipse cx="325" cy="312" rx="52" ry="20" stroke="#38bdf8" stroke-opacity="0.35" transform="rotate(-10 325 312)"/>
-            <circle cx="325" cy="312" r="24" fill="url(#gBlue)"/>
-            <circle cx="325" cy="312" r="12" stroke="#e0f2fe" stroke-width="1.2" fill="rgba(56,189,248,0.25)"/>
-            <text x="325" y="346" text-anchor="middle" fill="#94a3b8" font-family="monospace" font-size="10" letter-spacing="2">04 ACTORS • ${actors.length}</text>
-          </g>
-        </svg>
+      <div class="orbital-stage">
+        <canvas class="orbital-canvas" id="orbitalCanvas"></canvas>
+        <div class="orb-label" id="nodeIngest" style="left:28%;top:26%;">
+          <div class="orb-step">01 • INGEST</div>
+          <div class="orb-pill">feeds <strong>${totalArticles.toLocaleString()}</strong></div>
+        </div>
+        <div class="orb-label" id="nodeExtract" style="left:73%;top:45%;">
+          <div class="orb-step">02 • EXTRACT</div>
+          <div class="orb-pill gold">iocs <strong>${totalIocs.toLocaleString()}</strong> · shodan <strong>${totalShodan}</strong></div>
+        </div>
+        <div class="orb-label" id="nodeDetect" style="left:29%;top:72%;">
+          <div class="orb-step" style="color:#fde68a;">03 • DETECT</div>
+          <div class="orb-pill gold">kql <strong>${ctx.kqlRules.length.toLocaleString()}</strong>${newKqlCount ? ` (+${newKqlCount} new)` : ""}</div>
+        </div>
+        <div class="orb-label" id="nodeRespond" style="left:72%;top:83%;">
+          <div class="orb-step">04 • ACTORS</div>
+          <div class="orb-pill">infra <strong>${actors.length}</strong></div>
+        </div>
       </div>
     </section>
 
@@ -340,6 +471,8 @@ function renderHomeView() {
       </section>
     </div>
   `;
+
+  startOrbitalCanvas();
 
   document.getElementById("heroBrowseKql")?.addEventListener("click", () => { ctx.activeTab = "kql"; renderShell(); });
   document.getElementById("heroOpenActors")?.addEventListener("click", () => { ctx.activeTab = "actors"; renderShell(); });
@@ -424,10 +557,9 @@ function renderActorsView() {
                 <button class="btn-sm copy-one-actor" data-actor="${esc(a.name)}">Copy Infra</button>
               </div>
               <div class="inc-tags">
-                <span class="tag">${ips.length} IPs</span>
-                <span class="tag">${doms.length} Domains</span>
-                <span class="tag">${a.shodanQueries.length} Shodan</span>
-                ${a.kqlCount > 0 ? `<span class="tag tag-new">${a.kqlCount} KQL Rules</span>` : ""}
+                <button class="tag actor-jump-ioc" style="cursor:pointer;" data-actor="${esc(a.name)}" title="Open Full IOC List filtered to ${esc(a.name)}">${ips.length} IPs • ${doms.length} Domains ↗</button>
+                <button class="tag actor-jump-shodan" style="cursor:pointer;" data-actor="${esc(a.name)}" title="Open Shodan Hunts filtered to ${esc(a.name)}">${a.shodanQueries.length} Shodan ↗</button>
+                ${a.kqlCount > 0 ? `<button class="tag tag-new actor-jump-kql" style="cursor:pointer;" data-actor="${esc(a.name)}" title="View all ${a.kqlCount} Sentinel KQL rules for ${esc(a.name)}">${a.kqlCount} KQL Rules ↗</button>` : ""}
               </div>
               <div class="inc-tags">
                 ${Array.from(a.surfaces).map((s) => `<span class="tag tag-surface">${esc(s)}</span>`).join("")}
@@ -468,6 +600,43 @@ function renderActorsView() {
         const txt = `# ${a.name}\nIPs:\n${Array.from(a.ips).join("\n")}\nDomains:\n${Array.from(a.domains).join("\n")}\nShodan:\n${a.shodanQueries.join("\n")}`;
         copyText(txt, btn as HTMLElement, "Copied!");
       }
+    });
+  });
+  document.querySelectorAll(".actor-jump-kql").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const actor = (btn.getAttribute("data-actor") || "").toLowerCase();
+      const matchedFamily = ctx.kqlRules.find(
+        (r) => r.family && (actor.includes(r.family.toLowerCase()) || r.family.toLowerCase().includes(actor))
+      )?.family;
+      ctx.activeTab = "kql";
+      ctx.kqlViewMode = "rules";
+      ctx.kqlNewOnly = false;
+      ctx.activeKqlPlatform = "ALL";
+      ctx.activeKqlSurface = "ALL";
+      ctx.activeKqlTable = "ALL";
+      ctx.activeKqlFamily = matchedFamily || "ALL";
+      ctx.kqlSearch = matchedFamily ? "" : actor;
+      ctx.kqlPage = 1;
+      renderShell();
+    });
+  });
+  document.querySelectorAll(".actor-jump-shodan").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      ctx.activeTab = "ioc";
+      ctx.iocSubTab = "shodan";
+      ctx.activeIocSurface = "ALL";
+      ctx.iocSearch = btn.getAttribute("data-actor") || "";
+      renderShell();
+    });
+  });
+  document.querySelectorAll(".actor-jump-ioc").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      ctx.activeTab = "ioc";
+      ctx.iocSubTab = "full";
+      ctx.activeIocType = "ALL";
+      ctx.activeIocSurface = "ALL";
+      ctx.iocSearch = btn.getAttribute("data-actor") || "";
+      renderShell();
     });
   });
 }

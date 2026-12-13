@@ -985,6 +985,44 @@ async function main() {
     console.warn(`[extract-iocs] Warning: failed to fetch infrastructure.yaml: ${err.message}`);
   }
 
+  // 5. Ingest live Abuse.ch Feodo Tracker active botnet C2 IPs (free, high-signal, no API key)
+  try {
+    const feodoRes = await fetch("https://feodotracker.abuse.ch/downloads/ipblocklist.json", {
+      headers: { "User-Agent": "apac-cyber-intel-ioc/0.1" },
+    });
+    if (feodoRes.ok) {
+      const feodoData = await feodoRes.json();
+      if (Array.isArray(feodoData)) {
+        sources.push("https://feodotracker.abuse.ch/downloads/ipblocklist.json");
+        let addedFeodo = 0;
+        for (const item of feodoData.slice(0, 80)) {
+          const ip = String(item.ip_address || "").trim();
+          const key = `ipv4:${ip}`;
+          if (!ip || iocMap.has(key)) continue;
+          const malware = String(item.malware || "Botnet C2").trim();
+          iocMap.set(key, {
+            id: `feodo-${++addedFeodo}`,
+            type: "ipv4",
+            value: ip,
+            threat_family: malware,
+            source: "Abuse.ch Feodo Tracker",
+            source_url: "https://feodotracker.abuse.ch/blocklist/",
+            confidence: "High",
+            first_seen: String(item.first_seen || new Date().toISOString()).slice(0, 10),
+            attack_surface: "Endpoint / EDR",
+            mitre_tactics: ["Command and Control", "Execution"],
+            mitre_techniques: ["T1071.001", "T1095"],
+            notes: `Active ${malware} C2 server (port ${item.port || "?"}, status: ${item.status || "online"}, AS${item.as_number || "?"} ${item.as_name || ""}).`,
+            sentinel_kql: buildIocKql("ipv4", ip),
+          });
+        }
+        console.log(`[extract-iocs] Ingested ${addedFeodo} live C2 IPs from Abuse.ch Feodo Tracker`);
+      }
+    }
+  } catch (err) {
+    console.warn(`[extract-iocs] Warning: Feodo Tracker fetch failed: ${err.message}`);
+  }
+
   const iocs = [...iocMap.values()];
   const shodan_hunts = [...huntMap.values()];
   const attack_patterns = CURATED_ATTACK_PATTERNS.map((ap) => {
