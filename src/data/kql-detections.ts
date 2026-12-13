@@ -28,6 +28,9 @@ export interface KqlDetection {
   title: string;
   attack_type: string;
   category: string;
+  platform?: string;
+  family?: string;
+  attack_surface?: string;
   severity: "Critical" | "High" | "Medium" | "Low";
   mitre_tactic: string;
   mitre_technique: string;

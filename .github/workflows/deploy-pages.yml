@@ -29,8 +29,10 @@ jobs:
           cache: "npm"
       - name: Install dependencies
         run: npm ci
-      - name: Sync live APAC RSS, CERTs & Ransomware.live
+      - name: Sync live APAC RSS, CERTs, CISA KEV & 1054+ Offensive AI KQL
         run: npm run seed:rss
+      - name: Extract IOCs, Shodan Hunts & MITRE Attack Patterns
+        run: npm run seed:iocs
       - name: Build
         run: npm run build
       - name: Upload Pages artifact

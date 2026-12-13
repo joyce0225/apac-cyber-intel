@@ -3,3 +3,6 @@ dist/
 .env
 .env.local
 *.log
+public/bootstrap.json
+public/kql-stream.json
+public/ioc-stream.json

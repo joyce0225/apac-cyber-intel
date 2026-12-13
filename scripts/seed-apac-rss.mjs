@@ -56,6 +56,217 @@ function classifySeverity(attackType) {
   return "Medium";
 }
 
+function classifyAttackSurface(text, tables = [], attackType = "") {
+  const t = String(text || "").toLowerCase();
+  const tblSet = new Set((tables || []).map((x) => String(x)));
+
+  if (
+    tblSet.has("AWSCloudTrail") ||
+    tblSet.has("AzureDiagnostics") ||
+    tblSet.has("AzureActivity") ||
+    /\b(aws|cloudtrail|azure|key vault|gcp|kubernetes|k8s|docker|container|iam|s3|kudu|app service|terraform|cloud control|ssrf)\b/.test(t)
+  ) {
+    return "Cloud Control Plane";
+  }
+  if (
+    tblSet.has("SigninLogs") ||
+    tblSet.has("AuditLogs") ||
+    tblSet.has("AADServicePrincipalSignInLogs") ||
+    tblSet.has("AADNonInteractiveUserSignInLogs") ||
+    tblSet.has("AADManagedIdentitySignInLogs") ||
+    tblSet.has("IdentityDirectoryEvents") ||
+    tblSet.has("IdentityLogonEvents") ||
+    tblSet.has("IdentityQueryEvents") ||
+    /\b(entra|oauth|aitm|device code|kerberoast|dcsync|signin|okta|sso|mfa|credential|lsass|identity|pass-the-hash|token theft|account takeover|active directory|brute force)\b/.test(t)
+  ) {
+    return "Account Takeover / Identity";
+  }
+  if (
+    tblSet.has("EmailEvents") ||
+    tblSet.has("OfficeActivity") ||
+    tblSet.has("UrlClickEvents") ||
+    /phish|釣魚|피싱|フィッシング|\bbec\b|inbox|email|exchange|outlook|sharepoint|onedrive|teams|slack|wire fraud|invoice/.test(t)
+  ) {
+    return "Email / Collaboration";
+  }
+  if (
+    attackType === "Supply Chain" ||
+    /supply chain|供應鏈|サプライチェーン|\b(npm|pypi|github action|gitlab|jenkins|ci\/cd|ci-cd|teamcity|dependency|package manager)\b/.test(t)
+  ) {
+    return "CI/CD & Supply Chain";
+  }
+  if (
+    tblSet.has("CommonSecurityLog") ||
+    tblSet.has("W3CIISLog") ||
+    tblSet.has("imWebSession") ||
+    tblSet.has("_Im_WebSession") ||
+    /\b(vpn|ivanti|fortinet|fortigate|pan-os|palo alto|citrix|waf|ddos|firewall|edge appliance|webshell|iis|nginx|apache|tomcat|confluence|zero.?day)\b|cve-\d{4}-/.test(t)
+  ) {
+    return "Edge Appliance / VPN";
+  }
+  if (
+    attackType === "AI-Assisted / Deepfake Fraud" ||
+    /\b(llm|ollama|mcp|prompt injection|openwebui|langserve|langchain|copilot|openai|anthropic|claude|gpt|vllm|huggingface|graphql|rest api|api endpoint|deepfake|voice clon|agentic|ai agent)\b/.test(t)
+  ) {
+    return "API / LLM Endpoint";
+  }
+  return "Endpoint / Kernel";
+}
+
+function inferMitre(text, attackType = "", fallbackTactic = "Execution", fallbackTechnique = "T1059") {
+  const raw = String(text || "");
+  const t = raw.toLowerCase();
+  const explicitMatch = raw.match(/\b(T1\d{3}(?:\.\d{3})?)\b/i);
+  const explicitTech = explicitMatch ? explicitMatch[1].toUpperCase() : null;
+
+  let tactic = fallbackTactic;
+  let technique = fallbackTechnique;
+
+  if (attackType === "Ransomware / Extortion" || /ransomware|勒索|ランサムウェア|랜섬웨어|extortion|shadow copy|vssadmin|encrypt/.test(t)) {
+    tactic = "Impact";
+    technique = "T1486";
+  } else if (attackType === "DDoS" || /ddos|denial of service|阻斷服務|flood/.test(t)) {
+    tactic = "Impact";
+    technique = "T1498";
+  } else if (attackType === "Supply Chain" || /supply chain|供應鏈|サプライチェーン|\b(npm|pypi|ci\/cd|jenkins|github action)\b/.test(t)) {
+    tactic = "Initial Access";
+    technique = "T1195.002";
+  } else if (attackType === "Phishing / BEC" || /phish|釣魚|피싱|フィッシング|\bbec\b|inbox rule/.test(t)) {
+    tactic = "Initial Access";
+    technique = "T1566";
+  } else if (attackType === "AI-Assisted / Deepfake Fraud" || /deepfake|深偽|voice clon|prompt injection/.test(t)) {
+    tactic = "Initial Access";
+    technique = "T1566";
+  } else if (attackType === "Vulnerability Exploitation" || /cve-\d{4}-|zero.?day|\brce\b|exploit|webshell|漏洞|脆弱性|취약점/.test(t)) {
+    tactic = "Initial Access";
+    technique = "T1190";
+  } else if (/lsass|kerberoast|dcsync|credential|oauth|aitm|token theft|mimikatz|sekurlsa|brute force|password/.test(t)) {
+    tactic = "Credential Access";
+    technique = "T1003";
+  } else if (attackType === "Data Breach / Exfiltration" || /exfil|breach|leak|外洩|漏洩|유출|data theft/.test(t)) {
+    tactic = "Exfiltration";
+    technique = "T1041";
+  } else if (/log clear|wevtutil|bypass|evasion|tamper|byovd|rootkit|amsi|etw|disable defender/.test(t)) {
+    tactic = "Defense Evasion";
+    technique = "T1562.001";
+  } else if (/persistence|registry|scheduled task|cron|startup|autorun|service create/.test(t)) {
+    tactic = "Persistence";
+    technique = "T1053";
+  } else if (/\bc2\b|beacon|tunnel|ngrok|cloudflared|rmm|reverse shell|dns tunnel|command and control/.test(t)) {
+    tactic = "Command and Control";
+    technique = "T1071";
+  } else if (/recon|scan|enum|discovery|nmap|whoami|sweep|enumerate/.test(t)) {
+    tactic = "Discovery";
+    technique = "T1082";
+  }
+
+  return {
+    mitre_tactic: tactic,
+    mitre_technique: explicitTech || technique,
+  };
+}
+
+const KNOWN_KQL_TABLES = [
+  "SecurityEvent",
+  "DeviceProcessEvents",
+  "DeviceFileEvents",
+  "DeviceNetworkEvents",
+  "DeviceRegistryEvents",
+  "DeviceEvents",
+  "DeviceLogonEvents",
+  "DeviceImageLoadEvents",
+  "imProcessCreate",
+  "imFileEvent",
+  "imWebSession",
+  "imRegistry",
+  "_Im_WebSession",
+  "_Im_ProcessCreate",
+  "_Im_FileEvent",
+  "_Im_NetworkSession",
+  "_Im_Dns",
+  "imDns",
+  "imNetworkSession",
+  "CommonSecurityLog",
+  "SigninLogs",
+  "AuditLogs",
+  "OfficeActivity",
+  "AWSCloudTrail",
+  "AzureDiagnostics",
+  "AzureActivity",
+  "AADServicePrincipalSignInLogs",
+  "AADNonInteractiveUserSignInLogs",
+  "AADManagedIdentitySignInLogs",
+  "IdentityDirectoryEvents",
+  "IdentityLogonEvents",
+  "IdentityQueryEvents",
+  "EmailEvents",
+  "UrlClickEvents",
+  "CloudAppEvents",
+  "DnsEvents",
+  "W3CIISLog",
+  "Syslog",
+  "WindowsEvent",
+  "SecurityAlert",
+  "BehaviorAnalytics",
+  "AppServiceHTTPLogs",
+  "FunctionAppLogs",
+];
+
+const KQL_IGNORED_IDENTIFIERS = new Set([
+  "let",
+  "union",
+  "search",
+  "where",
+  "project",
+  "extend",
+  "summarize",
+  "datatable",
+  "print",
+  "range",
+  "externaldata",
+  "set",
+  "declare",
+  "restrict",
+  "destination",
+  "source",
+  "dns",
+  "file",
+  "process",
+]);
+
+function extractKqlTables(kqlRule) {
+  const raw = String(kqlRule || "");
+  const stripped = raw
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\/\/.*$/, ""))
+    .join("\n");
+
+  const found = [];
+  for (const tbl of KNOWN_KQL_TABLES) {
+    if (new RegExp(`\\b${tbl}\\b`).test(stripped)) {
+      found.push(tbl);
+    }
+  }
+  if (/^\s*Event(?:\s|\||$)/m.test(stripped)) {
+    found.push("Event");
+  }
+  if (found.length > 0) return found;
+
+  for (const line of stripped.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || /^let\b/i.test(trimmed)) continue;
+    const m = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*)\b/);
+    if (m && !KQL_IGNORED_IDENTIFIERS.has(m[1].toLowerCase())) {
+      return [m[1]];
+    }
+  }
+  return ["Sentinel"];
+}
+
+function normalizeKqlBody(kql) {
+  return String(kql || "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
 function extractItems(xml, feed) {
   const items = [];
   const matches = xml.matchAll(/<item[^>]*>([\s\S]*?)<\/item>/g);
@@ -137,12 +348,17 @@ async function main() {
 
   const incidents = articles.slice(0, 60).map((a, idx) => {
     const attack_type = classifyAttack(a.title);
+    const attack_surface = classifyAttackSurface(a.title, [], attack_type);
+    const { mitre_tactic, mitre_technique } = inferMitre(a.title, attack_type, "Execution", "T1059");
     return {
       id: `APAC-${String(idx + 1).padStart(4, "0")}`,
       victim: a.title.split(" - ")[0].slice(0, 96),
       country_region: a.region_hint,
       sector: "Multi-Sector",
       attack_type,
+      attack_surface,
+      mitre_tactic,
+      mitre_technique,
       severity: classifySeverity(attack_type),
       confidence: 0.82,
       reported_date: a.published_at,
@@ -172,176 +388,316 @@ async function main() {
     incidents,
   };
 
+  const outDir = path.resolve("public");
+  fs.mkdirSync(outDir, { recursive: true });
+
   if (incidents.length > 0) {
-    const outDir = path.resolve("public");
-    fs.mkdirSync(outDir, { recursive: true });
     fs.writeFileSync(path.join(outDir, "bootstrap.json"), JSON.stringify(payload, null, 2), "utf-8");
     console.log(`Wrote ${incidents.length} live APAC incidents (through ${incidents[0].reported_date}) to public/bootstrap.json`);
+  }
 
-    // Also emit machine-readable KQL-only stream for Microsoft Sentinel dashboards
-    // + ingest Elastic Security Labs RSS and auto-translate threat-hunting posts to Sentinel KQL
-    const kqlSrc = fs.readFileSync(path.resolve("src/data/kql-detections.ts"), "utf-8");
-    const arrMatch = kqlSrc.match(/export const SENTINEL_KQL_DETECTIONS[\s\S]*?=\s*(\[[\s\S]*\]);/);
-    const baseRules = arrMatch ? new Function(`return (${arrMatch[1]})`)() : [];
+  // Also emit machine-readable KQL-only stream for Microsoft Sentinel dashboards
+  // + ingest vendor research RSS + all 1,054+ KQL detections from offensive-ai-intel
+  const kqlSrc = fs.readFileSync(path.resolve("src/data/kql-detections.ts"), "utf-8");
+  const arrMatch = kqlSrc.match(/export const SENTINEL_KQL_DETECTIONS[\s\S]*?=\s*(\[[\s\S]*\]);/);
+  const baseRules = arrMatch ? new Function(`return (${arrMatch[1]})`)() : [];
 
-    // 1. Fetch live CISA KEV (Known Exploited Vulnerabilities) for widespread CVE linking
-    let kevCves = [];
+  // 1. Fetch live CISA KEV (Known Exploited Vulnerabilities) for widespread CVE linking
+  let kevCves = [];
+  try {
+    const kevRes = await fetch("https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json", {
+      headers: { "User-Agent": "apac-cyber-intel-seed/0.1" },
+    });
+    if (kevRes.ok) {
+      const kevJson = await kevRes.json();
+      const vulns = Array.isArray(kevJson?.vulnerabilities) ? kevJson.vulnerabilities : [];
+      vulns.sort((a, b) => (b.dateAdded || "").localeCompare(a.dateAdded || ""));
+      kevCves = vulns.slice(0, 50).map((v) => ({
+        cve: v.cveID,
+        vendor_product: `${v.vendorProject || ""} ${v.product || ""}`.trim(),
+        name: v.vulnerabilityName || "",
+        date_added: v.dateAdded || "",
+        source: "CISA KEV",
+      }));
+      console.log(`[CISA KEV] Loaded ${kevCves.length} latest actively exploited CVEs.`);
+    }
+  } catch (err) {
+    console.warn("[CISA KEV] Fetch failed:", err.message);
+  }
+
+  // 2. Fetch 10 vendor research RSS feeds and MERGE each report into its matching canonical KQL rule (zero duplicate KQL!)
+  const RESEARCH_FEEDS = [
+    { name: "Elastic Security Labs", url: "https://www.elastic.co/security-labs/rss/feed.xml", limit: 15 },
+    { name: "Datadog Security Labs", url: "https://securitylabs.datadoghq.com/rss/feed.xml", limit: 10 },
+    { name: "Microsoft Security Blog", url: "https://www.microsoft.com/en-us/security/blog/feed/", limit: 10 },
+    { name: "Microsoft Sentinel Blog", url: "https://techcommunity.microsoft.com/gxcuf89792/rss/board?board.id=MicrosoftSentinelBlog", limit: 10 },
+    { name: "SentinelOne Labs", url: "https://www.sentinelone.com/labs/feed/", limit: 10 },
+    { name: "Palo Alto Unit 42", url: "https://unit42.paloaltonetworks.com/feed/", limit: 10 },
+    { name: "Google TI / Mandiant", url: "https://cloudblog.withgoogle.com/topics/threat-intelligence/rss/", limit: 10 },
+    { name: "Huntress Labs", url: "https://www.huntress.com/blog/rss.xml", limit: 8 },
+    { name: "Wiz Threat Research", url: "https://www.wiz.io/feed/rss.xml", limit: 8 },
+    { name: "The DFIR Report", url: "https://thedfirreport.com/feed/", limit: 8 },
+  ];
+
+  const ruleMap = new Map(
+    baseRules.map((r) => [
+      r.id,
+      {
+        ...r,
+        platform: r.platform || "Microsoft Sentinel",
+        family: (r.family || "apac-curated").toLowerCase(),
+        attack_surface:
+          r.attack_surface ||
+          classifyAttackSurface(`${r.title} ${r.description} ${r.vuln_rationale}`, r.tables, r.attack_type),
+        research_sources: [],
+        linked_cves: [],
+      },
+    ])
+  );
+
+  function routePostToRuleId(title) {
+    const t = title.toLowerCase();
+    if (/oauth|consent|app registration|graph api/.test(t)) return "ELASTIC-KQL-005";
+    if (/entra|device code|aitm|token|phish|okta|sso|identity/.test(t)) return "APAC-KQL-004";
+    if (/\bai\b|llm|agent|prompt|mcp|ollama|copilot/.test(t)) return "APAC-KQL-010";
+    if (/deepfake|bec|inbox|invoice|wire fraud/.test(t)) return "APAC-KQL-003";
+    if (/kernel|driver|byovd|etw|amsi|win32k|clfs|rootkit/.test(t)) return "APAC-KQL-008";
+    if (/ransomware|encrypt|extort|shadow/.test(t)) return "APAC-KQL-001";
+    if (/supply chain|npm|pypi|ci\/cd|jenkins|github action/.test(t)) return "APAC-KQL-007";
+    if (/key vault|ddos|waf|azure|aws|gcp|cloud|kubernetes|k8s/.test(t)) return "APAC-KQL-011";
+    if (/cve-|zero.?day|rce|exploit|webshell|ivanti|fortinet|pan-os|sharepoint|confluence|citrix/.test(t)) return "APAC-KQL-006";
+    if (/log clear|evasion|siem|sentinel|defender|tamper/.test(t)) return "APAC-KQL-012";
+    if (/exfil|breach|leak|data theft|sharepoint/.test(t)) return "APAC-KQL-002";
+    return "APAC-KQL-009";
+  }
+
+  let totalMergedPosts = 0;
+  for (const rf of RESEARCH_FEEDS) {
     try {
-      const kevRes = await fetch("https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json", {
-        headers: { "User-Agent": "apac-cyber-intel-seed/0.1" },
-      });
-      if (kevRes.ok) {
-        const kevJson = await kevRes.json();
-        const vulns = Array.isArray(kevJson?.vulnerabilities) ? kevJson.vulnerabilities : [];
-        vulns.sort((a, b) => (b.dateAdded || "").localeCompare(a.dateAdded || ""));
-        kevCves = vulns.slice(0, 50).map((v) => ({
-          cve: v.cveID,
-          vendor_product: `${v.vendorProject || ""} ${v.product || ""}`.trim(),
-          name: v.vulnerabilityName || "",
-          date_added: v.dateAdded || "",
-          source: "CISA KEV",
-        }));
-        console.log(`[CISA KEV] Loaded ${kevCves.length} latest actively exploited CVEs.`);
-      }
-    } catch (err) {
-      console.warn("[CISA KEV] Fetch failed:", err.message);
-    }
-
-    // 2. Fetch 10 vendor research RSS feeds and MERGE each report into its matching canonical KQL rule (zero duplicate KQL!)
-    const RESEARCH_FEEDS = [
-      { name: "Elastic Security Labs", url: "https://www.elastic.co/security-labs/rss/feed.xml", limit: 15 },
-      { name: "Datadog Security Labs", url: "https://securitylabs.datadoghq.com/rss/feed.xml", limit: 10 },
-      { name: "Microsoft Security Blog", url: "https://www.microsoft.com/en-us/security/blog/feed/", limit: 10 },
-      { name: "Microsoft Sentinel Blog", url: "https://techcommunity.microsoft.com/gxcuf89792/rss/board?board.id=MicrosoftSentinelBlog", limit: 10 },
-      { name: "SentinelOne Labs", url: "https://www.sentinelone.com/labs/feed/", limit: 10 },
-      { name: "Palo Alto Unit 42", url: "https://unit42.paloaltonetworks.com/feed/", limit: 10 },
-      { name: "Google TI / Mandiant", url: "https://cloudblog.withgoogle.com/topics/threat-intelligence/rss/", limit: 10 },
-      { name: "Huntress Labs", url: "https://www.huntress.com/blog/rss.xml", limit: 8 },
-      { name: "Wiz Threat Research", url: "https://www.wiz.io/feed/rss.xml", limit: 8 },
-      { name: "The DFIR Report", url: "https://thedfirreport.com/feed/", limit: 8 },
-    ];
-
-    const ruleMap = new Map(
-      baseRules.map((r) => [r.id, { ...r, research_sources: [], linked_cves: [] }])
-    );
-
-    function routePostToRuleId(title) {
-      const t = title.toLowerCase();
-      if (/oauth|consent|app registration|graph api/.test(t)) return "ELASTIC-KQL-005";
-      if (/entra|device code|aitm|token|phish|okta|sso|identity/.test(t)) return "APAC-KQL-004";
-      if (/\bai\b|llm|agent|prompt|mcp|ollama|copilot/.test(t)) return "APAC-KQL-010";
-      if (/deepfake|bec|inbox|invoice|wire fraud/.test(t)) return "APAC-KQL-003";
-      if (/kernel|driver|byovd|etw|amsi|win32k|clfs|rootkit/.test(t)) return "APAC-KQL-008";
-      if (/ransomware|encrypt|extort|shadow/.test(t)) return "APAC-KQL-001";
-      if (/supply chain|npm|pypi|ci\/cd|jenkins|github action/.test(t)) return "APAC-KQL-007";
-      if (/key vault|ddos|waf|azure|aws|gcp|cloud|kubernetes|k8s/.test(t)) return "APAC-KQL-011";
-      if (/cve-|zero.?day|rce|exploit|webshell|ivanti|fortinet|pan-os|sharepoint|confluence|citrix/.test(t)) return "APAC-KQL-006";
-      if (/log clear|evasion|siem|sentinel|defender|tamper/.test(t)) return "APAC-KQL-012";
-      if (/exfil|breach|leak|data theft|sharepoint/.test(t)) return "APAC-KQL-002";
-      return "APAC-KQL-009";
-    }
-
-    let totalMergedPosts = 0;
-    for (const rf of RESEARCH_FEEDS) {
-      try {
-        const rRes = await fetch(rf.url, { headers: { "User-Agent": "apac-cyber-intel-seed/0.1" } });
-        if (!rRes.ok) continue;
-        const rXml = await rRes.text();
-        const rItems = extractItems(rXml, { region: "GLOBAL", lang: "en", name: rf.name }).slice(0, rf.limit);
-        for (const post of rItems) {
-          const targetId = routePostToRuleId(post.title);
-          const rule = ruleMap.get(targetId);
-          if (rule) {
-            rule.research_sources.push({
-              vendor: rf.name,
-              title: post.title,
-              url: post.url,
-              published_at: post.published_at,
-              category: rule.category,
+      const rRes = await fetch(rf.url, { headers: { "User-Agent": "apac-cyber-intel-seed/0.1" } });
+      if (!rRes.ok) continue;
+      const rXml = await rRes.text();
+      const rItems = extractItems(rXml, { region: "GLOBAL", lang: "en", name: rf.name }).slice(0, rf.limit);
+      for (const post of rItems) {
+        const targetId = routePostToRuleId(post.title);
+        const rule = ruleMap.get(targetId);
+        if (rule) {
+          rule.research_sources.push({
+            vendor: rf.name,
+            title: post.title,
+            url: post.url,
+            published_at: post.published_at,
+            category: rule.category,
+          });
+          totalMergedPosts++;
+        }
+        // Extract any CVE mentioned directly in the research headline
+        const cveMatches = post.title.match(/CVE-\d{4}-\d{4,7}/gi) || [];
+        for (const cve of cveMatches) {
+          if (rule && !rule.linked_cves.some((c) => c.cve === cve.toUpperCase())) {
+            rule.linked_cves.push({
+              cve: cve.toUpperCase(),
+              vendor_product: rf.name,
+              name: post.title.slice(0, 90),
+              date_added: post.published_at,
+              source: "Observed Feed",
             });
-            totalMergedPosts++;
-          }
-          // Extract any CVE mentioned directly in the research headline
-          const cveMatches = post.title.match(/CVE-\d{4}-\d{4,7}/gi) || [];
-          for (const cve of cveMatches) {
-            if (rule && !rule.linked_cves.some((c) => c.cve === cve.toUpperCase())) {
-              rule.linked_cves.push({
-                cve: cve.toUpperCase(),
-                vendor_product: rf.name,
-                name: post.title.slice(0, 90),
-                date_added: post.published_at,
-                source: "Observed Feed",
-              });
-            }
           }
         }
-        console.log(`[${rf.name}] Merged ${rItems.length} reports into canonical KQL rules.`);
-      } catch (err) {
-        console.warn(`[${rf.name}] Fetch failed:`, err.message);
+      }
+      console.log(`[${rf.name}] Merged ${rItems.length} reports into canonical KQL rules.`);
+    } catch (err) {
+      console.warn(`[${rf.name}] Fetch failed:`, err.message);
+    }
+  }
+
+  // 3. Link CISA KEV CVEs + APAC incidents to each curated canonical rule
+  const enrichedBaseRules = Array.from(ruleMap.values()).map((rule) => {
+    const matched = incidents.filter((inc) => inc.attack_type === rule.attack_type);
+    const kws = (rule.cve_keywords || []).map((k) => k.toLowerCase());
+    for (const kv of kevCves) {
+      const hay = `${kv.vendor_product} ${kv.name}`.toLowerCase();
+      if (kws.some((kw) => hay.includes(kw)) && !rule.linked_cves.some((c) => c.cve === kv.cve)) {
+        rule.linked_cves.push(kv);
       }
     }
+    return {
+      ...rule,
+      research_sources: rule.research_sources.slice(0, 15),
+      linked_cves: rule.linked_cves.slice(0, 10),
+      linked_incident_count: matched.length,
+      linked_regions: Array.from(new Set(matched.map((m) => m.country_region))),
+      linked_incident_ids: matched.slice(0, 10).map((m) => m.id),
+      linked_incidents: matched.slice(0, 15).map((m) => ({
+        id: m.id,
+        victim: m.victim,
+        country_region: m.country_region,
+        reported_date: m.reported_date,
+        source: m.articles?.[0]?.source || "",
+        url: m.articles?.[0]?.url || "",
+      })),
+    };
+  });
 
-    // 3. Link CISA KEV CVEs + APAC incidents to each canonical deduplicated rule
-    const enrichedRules = Array.from(ruleMap.values()).map((rule) => {
-      const matched = incidents.filter((inc) => inc.attack_type === rule.attack_type);
-      const kws = (rule.cve_keywords || []).map((k) => k.toLowerCase());
-      for (const kv of kevCves) {
-        const hay = `${kv.vendor_product} ${kv.name}`.toLowerCase();
-        if (kws.some((kw) => hay.includes(kw)) && !rule.linked_cves.some((c) => c.cve === kv.cve)) {
-          rule.linked_cves.push(kv);
-        }
-      }
+  // 4. Fetch ALL KQL detections from offensive-ai-intel and normalize into KqlDetection schema
+  const OAI_LIBRARY_URL = "https://raw.githubusercontent.com/fareedfauzi/offensive-ai-intel/main/data/detection-library.json";
+  let importedKqlRules = [];
+  try {
+    const oaiRes = await fetch(OAI_LIBRARY_URL, { headers: { "User-Agent": "apac-cyber-intel-seed/0.1" } });
+    if (oaiRes.ok) {
+      const oaiData = await oaiRes.json();
+      const rawKql = (Array.isArray(oaiData?.rules) ? oaiData.rules : []).filter(
+        (r) => r && r.format === "KQL" && typeof r.rule === "string" && r.rule.trim().length > 0
+      );
+      importedKqlRules = rawKql.map((r) => {
+        const title = String(r.title || r.filename || "Offensive AI KQL Detection").trim();
+        const description = String(r.description || title).trim();
+        const platform = String(r.platform || "Microsoft Sentinel").trim();
+        const family = String(r.family || "general").trim().toLowerCase();
+        const category = String(r.category || "Offensive AI Detection").trim();
+        const combinedMeta = `${title} ${description}`;
+        const attack_type = classifyAttack(combinedMeta);
+        const tables = extractKqlTables(r.rule);
+        const attack_surface = classifyAttackSurface(`${combinedMeta} ${family} ${r.filename || ""}`, tables, attack_type);
+        const isCritical = /ransomware|\brce\b|credential|lsass|bypass|exploit/i.test(combinedMeta);
+        const severity = isCritical ? "Critical" : "High";
+        const { mitre_tactic, mitre_technique } = inferMitre(
+          `${combinedMeta} ${r.rule}`,
+          attack_type,
+          "Execution",
+          "T1059"
+        );
+        const sourceUrl =
+          r.sources?.[0]?.url || "https://fareedfauzi.github.io/offensive-ai-intel/detections/?format=KQL";
+
+        return {
+          id: `OAI-${String(r.id || "").slice(0, 10).toUpperCase()}`,
+          title,
+          platform,
+          family,
+          category,
+          attack_type,
+          attack_surface,
+          severity,
+          mitre_tactic,
+          mitre_technique,
+          tables,
+          query_frequency: "1h",
+          query_period: "24h",
+          source_name: `Offensive AI Intel (${platform || "KQL"})`,
+          source_url: sourceUrl,
+          description,
+          vuln_rationale: `Offensive AI IR detection targeting ${family} tooling/tradecraft on ${platform} (${tables.join(", ")}).`,
+          cve_keywords: [family],
+          kql: r.rule,
+        };
+      });
+      console.log(`[Offensive AI Intel] Fetched ${importedKqlRules.length} KQL rules from detection-library.json.`);
+    } else {
+      console.warn(`[Offensive AI Intel] HTTP ${oaiRes.status} fetching detection-library.json`);
+    }
+  } catch (err) {
+    console.warn("[Offensive AI Intel] Fetch failed:", err.message);
+  }
+
+  // 5. Deduplicate across baseRules + imported rules by normalized KQL body
+  const seenBodies = new Set();
+  const seenIds = new Set();
+  const allDetections = [];
+  let duplicateBodiesSkipped = 0;
+
+  for (const rule of [...enrichedBaseRules, ...importedKqlRules]) {
+    const normBody = normalizeKqlBody(rule.kql);
+    if (!normBody) continue;
+    if (seenBodies.has(normBody)) {
+      duplicateBodiesSkipped++;
+      continue;
+    }
+    seenBodies.add(normBody);
+
+    let ruleId = rule.id;
+    if (seenIds.has(ruleId)) {
+      let suffix = 2;
+      while (seenIds.has(`${ruleId}-${suffix}`)) suffix++;
+      ruleId = `${ruleId}-${suffix}`;
+    }
+    seenIds.add(ruleId);
+    allDetections.push(ruleId === rule.id ? rule : { ...rule, id: ruleId });
+  }
+
+  // Compute platform & attack_surface breakdowns
+  const platform_breakdown = {};
+  const attack_surface_breakdown = {};
+  for (const r of allDetections) {
+    const p = r.platform || "Microsoft Sentinel";
+    platform_breakdown[p] = (platform_breakdown[p] || 0) + 1;
+    const s = r.attack_surface || "Endpoint / Kernel";
+    attack_surface_breakdown[s] = (attack_surface_breakdown[s] || 0) + 1;
+  }
+
+  // 6. Build merged_by_table consolidated Sentinel hunting queries
+  // Cap each table bundle's kql to up to 25 representative rules so kql-stream.json stays < 5 MB
+  const MAX_RULES_PER_TABLE_BUNDLE = 25;
+  const tableGroups = new Map();
+  for (const rule of allDetections) {
+    for (const tbl of rule.tables || ["Sentinel"]) {
+      if (!tableGroups.has(tbl)) tableGroups.set(tbl, []);
+      tableGroups.get(tbl).push(rule);
+    }
+  }
+  const merged_by_table = Array.from(tableGroups.entries())
+    .sort((a, b) => b[1].length - a[1].length)
+    .map(([table, rules]) => {
+      // Prioritize curated APAC/Elastic rules first, then Critical, then High
+      const prioritized = [...rules].sort((a, b) => {
+        const aCurated = a.id.startsWith("OAI-") ? 1 : 0;
+        const bCurated = b.id.startsWith("OAI-") ? 1 : 0;
+        if (aCurated !== bCurated) return aCurated - bCurated;
+        const sevRank = { Critical: 0, High: 1, Medium: 2, Low: 3 };
+        return (sevRank[a.severity] ?? 9) - (sevRank[b.severity] ?? 9);
+      });
+      const sample = prioritized.slice(0, MAX_RULES_PER_TABLE_BUNDLE);
+      const header =
+        rules.length > MAX_RULES_PER_TABLE_BUNDLE
+          ? `// Table: ${table} — ${rules.length} total KQL rules (showing ${sample.length} representative rules; full set in detections[])\n\n`
+          : `// Table: ${table} — ${rules.length} KQL rules\n\n`;
       return {
-        ...rule,
-        research_sources: rule.research_sources.slice(0, 15),
-        linked_cves: rule.linked_cves.slice(0, 10),
-        linked_incident_count: matched.length,
-        linked_regions: Array.from(new Set(matched.map((m) => m.country_region))),
-        linked_incident_ids: matched.slice(0, 10).map((m) => m.id),
-        linked_incidents: matched.slice(0, 15).map((m) => ({
-          id: m.id,
-          victim: m.victim,
-          country_region: m.country_region,
-          reported_date: m.reported_date,
-          source: m.articles?.[0]?.source || "",
-          url: m.articles?.[0]?.url || "",
-        })),
+        table,
+        rule_count: rules.length,
+        bundled_rule_count: sample.length,
+        rule_ids: rules.map((r) => r.id),
+        mitre_techniques: Array.from(new Set(rules.map((r) => r.mitre_technique))),
+        linked_cve_count: Array.from(new Set(rules.flatMap((r) => (r.linked_cves || []).map((c) => c.cve)))).length,
+        kql:
+          header +
+          sample
+            .map((r) => `// === [${r.id}] ${r.title} (${r.mitre_technique}) ===\n${r.kql}`)
+            .join("\n\n// ------------------------------------------------------------\n\n"),
       };
     });
 
-    // 4. Build merged_by_table consolidated Sentinel hunting queries (1 copy-paste query per Sentinel table)
-    const tableGroups = new Map();
-    for (const rule of enrichedRules) {
-      for (const tbl of rule.tables) {
-        if (!tableGroups.has(tbl)) tableGroups.set(tbl, []);
-        tableGroups.get(tbl).push(rule);
-      }
-    }
-    const merged_by_table = Array.from(tableGroups.entries()).map(([table, rules]) => ({
-      table,
-      rule_count: rules.length,
-      rule_ids: rules.map((r) => r.id),
-      mitre_techniques: Array.from(new Set(rules.map((r) => r.mitre_technique))),
-      linked_cve_count: Array.from(new Set(rules.flatMap((r) => (r.linked_cves || []).map((c) => c.cve)))).length,
-      kql: rules
-        .map((r) => `// === [${r.id}] ${r.title} (${r.mitre_technique}) ===\n${r.kql}`)
-        .join("\n\n// ------------------------------------------------------------\n\n"),
-    }));
-
-    const kqlPayload = {
-      schema: "sentinel-kql-stream/v2",
-      siem: "Microsoft Sentinel",
-      generated_at: payload.meta.generated_at,
-      deduplicated: true,
-      merged_research_reports: totalMergedPosts,
-      cisa_kev_loaded: kevCves.length,
-      count: enrichedRules.length,
-      detections: enrichedRules,
-      merged_by_table,
-    };
-    fs.writeFileSync(path.join(outDir, "kql-stream.json"), JSON.stringify(kqlPayload, null, 2), "utf-8");
-    console.log(`Wrote ${enrichedRules.length} deduplicated Sentinel KQL rules (${totalMergedPosts} merged vendor reports, ${kevCves.length} CISA KEV CVEs) + ${merged_by_table.length} table bundles to public/kql-stream.json`);
-  }
+  const kqlPayload = {
+    schema: "sentinel-kql-stream/v2",
+    siem: "Microsoft Sentinel",
+    generated_at: payload.meta.generated_at,
+    deduplicated: true,
+    duplicate_bodies_skipped: duplicateBodiesSkipped,
+    curated_rule_count: enrichedBaseRules.length,
+    imported_oai_kql_count: importedKqlRules.length,
+    merged_research_reports: totalMergedPosts,
+    cisa_kev_loaded: kevCves.length,
+    platform_breakdown,
+    attack_surface_breakdown,
+    count: allDetections.length,
+    detections: allDetections,
+    merged_by_table,
+  };
+  const kqlOutPath = path.join(outDir, "kql-stream.json");
+  fs.writeFileSync(kqlOutPath, JSON.stringify(kqlPayload), "utf-8");
+  const sizeBytes = fs.statSync(kqlOutPath).size;
+  console.log(
+    `Wrote ${allDetections.length} deduplicated KQL rules (${enrichedBaseRules.length} curated + ${importedKqlRules.length} OAI imported, ${duplicateBodiesSkipped} dupes skipped, ${totalMergedPosts} merged vendor reports, ${kevCves.length} CISA KEV CVEs) + ${merged_by_table.length} table bundles to public/kql-stream.json (${(sizeBytes / (1024 * 1024)).toFixed(2)} MB)`
+  );
 
   if (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN) {
     const redis = new Redis({

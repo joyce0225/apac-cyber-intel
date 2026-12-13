@@ -16,6 +16,9 @@ export interface Incident {
   confidence: number;
   reported_date: string;
   summary: string;
+  attack_surface?: string;
+  mitre_tactic?: string;
+  mitre_technique?: string;
   coords?: [number, number]; // [lng, lat]
   articles: Article[];
 }
