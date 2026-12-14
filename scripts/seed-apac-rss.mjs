@@ -709,6 +709,65 @@ async function main() {
     console.warn("[Offensive AI Intel] Fetch failed:", err.message);
   }
 
+  // Helper: proper indentation-aware YAML scalar/block extractor (never truncates at line 1)
+  function extractYamlBlock(yamlText, key) {
+    const lines = yamlText.split(/\r?\n/);
+    const startIdx = lines.findIndex((l) => new RegExp(`^${key}:\\s*`).test(l));
+    if (startIdx === -1) return "";
+    const firstVal = lines[startIdx].replace(new RegExp(`^${key}:\\s*`), "").trim();
+    if (firstVal && !/^[|>][+-]?$/.test(firstVal)) {
+      return firstVal.replace(/^['"]|['"]$/g, "").trim();
+    }
+    const collected = [];
+    let baseIndent = null;
+    for (let i = startIdx + 1; i < lines.length; i++) {
+      const line = lines[i];
+      if (line.trim() === "") {
+        collected.push("");
+        continue;
+      }
+      const indent = line.match(/^(\s*)/)[1].length;
+      if (indent === 0 && /^[a-zA-Z0-9_-]+:/.test(line)) break;
+      if (baseIndent === null) baseIndent = indent;
+      collected.push(line.slice(Math.min(indent, baseIndent)));
+    }
+    return collected.join("\n").trim();
+  }
+
+  // Strict KQL linter: rejects truncated queries, unresolved {{...}} templates, unbalanced parens, or non-Sentinel syntax
+  function lintSentinelKql(kql) {
+    if (!kql || typeof kql !== "string") return { ok: false, reason: "empty" };
+    const codeLines = kql
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("//"));
+    const code = codeLines.join("\n");
+    if (code.length < 40) return { ok: false, reason: "too_short" };
+    if (!code.includes("|")) return { ok: false, reason: "missing_pipe_operator" };
+    if (/\{\{[^}]+\}\}/.test(code)) return { ok: false, reason: "unresolved_template_placeholder" };
+    if (/\bTimestamp\b/.test(code)) return { ok: false, reason: "defender_timestamp_leak" };
+    // Must not end on a standalone `let ... = ...;` with no actual query body
+    const nonLetLines = codeLines.filter((l) => !/^let\s+/i.test(l));
+    if (nonLetLines.length === 0) return { ok: false, reason: "only_let_statements" };
+    // Balanced parentheses check (ignoring strings)
+    let depth = 0;
+    let inSingle = false;
+    let inDouble = false;
+    for (let i = 0; i < code.length; i++) {
+      const ch = code[i];
+      const prev = code[i - 1];
+      if (ch === "'" && !inDouble && prev !== "\\") inSingle = !inSingle;
+      else if (ch === '"' && !inSingle && prev !== "\\") inDouble = !inDouble;
+      else if (!inSingle && !inDouble) {
+        if (ch === "(") depth++;
+        else if (ch === ")") depth--;
+        if (depth < 0) return { ok: false, reason: "unbalanced_parens" };
+      }
+    }
+    if (depth !== 0) return { ok: false, reason: "unbalanced_parens" };
+    return { ok: true };
+  }
+
   // 4b. Ingest official Microsoft Sentinel Hunting Queries directly from Azure/Azure-Sentinel
   const azureSentinelRules = [];
   const ghHeaders = {
@@ -726,18 +785,29 @@ async function main() {
       const listRes = await fetch(`https://api.github.com/repos/Azure/Azure-Sentinel/contents/Hunting%20Queries/${dir}`, { headers: ghHeaders });
       if (!listRes.ok) continue;
       const entries = (await listRes.json()).filter((e) => e.name?.endsWith(".yaml") && e.download_url).slice(0, 12);
+      let dirAdded = 0;
       for (const entry of entries) {
         try {
           const yRes = await fetch(entry.download_url, { headers: { "User-Agent": "apac-cyber-intel-seed/0.1" } });
           if (!yRes.ok) continue;
           const yaml = await yRes.text();
-          const name = (yaml.match(/^name:\s*['"]?(.+?)['"]?\s*$/m)?.[1] || entry.name.replace(/\.yaml$/, "")).trim();
-          const desc = (yaml.match(/^description:\s*\|?\s*\n?\s*['"]?(.+?)['"]?\s*$/m)?.[1] || name).trim().slice(0, 260);
-          const qMatch = yaml.match(/^query:\s*\|\s*\n([\s\S]+?)(?:\n[a-zA-Z0-9_]+:|\s*$)/m);
-          if (!qMatch) continue;
-          const rawQuery = qMatch[1].replace(/^ {2}/gm, "").trim();
-          if (!rawQuery || rawQuery.length < 20) continue;
+          const name = extractYamlBlock(yaml, "name") || entry.name.replace(/\.yaml$/, "");
+          const rawDesc = extractYamlBlock(yaml, "description").replace(/\s+/g, " ").trim();
+          const desc = (rawDesc || name).slice(0, 320);
+          let rawQuery = extractYamlBlock(yaml, "query");
+          if (!rawQuery) continue;
+          // Resolve Sentinel Hunting YAML time placeholders so queries run out-of-the-box in Log Analytics
+          rawQuery = rawQuery
+            .replace(/todatetime\(\s*['"]\{\{StartTimeISO\}\}['"]\s*\)/gi, "ago(7d)")
+            .replace(/todatetime\(\s*['"]\{\{EndTimeISO\}\}['"]\s*\)/gi, "now()")
+            .replace(/['"]\{\{StartTimeISO\}\}['"]/gi, "ago(7d)")
+            .replace(/['"]\{\{EndTimeISO\}\}['"]/gi, "now()");
           const normalizedKql = normalizeSentinelKql(rawQuery);
+          const lint = lintSentinelKql(normalizedKql);
+          if (!lint.ok) {
+            console.warn(`[Azure-Sentinel] Skipped ${entry.name}: failed KQL lint (${lint.reason})`);
+            continue;
+          }
           const tech = (yaml.match(/T1\d{3}(?:\.\d{3})?/) || ["T1078"])[0];
           const tactic = (yaml.match(/tactics:\s*\n\s*-\s*([A-Za-z]+)/)?.[1] || "Discovery").trim();
           const slug = entry.name.replace(/\.yaml$/, "").replace(/[^A-Za-z0-9]/g, "").slice(0, 14).toUpperCase();
@@ -761,23 +831,30 @@ async function main() {
             vuln_rationale: `Official Microsoft Sentinel hunting query from Azure/Azure-Sentinel targeting ${dir} (${surface}).`,
             kql: normalizedKql,
           });
+          dirAdded++;
         } catch {
           // skip malformed yaml
         }
       }
-      console.log(`[Azure-Sentinel] Ingested ${entries.length} official hunting queries from ${dir}.`);
+      console.log(`[Azure-Sentinel] Ingested ${dirAdded} lint-verified hunting queries from ${dir}.`);
     } catch (err) {
       console.warn(`[Azure-Sentinel] ${dir} fetch failed:`, err.message);
     }
   }
 
-  // 5. Deduplicate across baseRules + Azure-Sentinel + imported rules by normalized KQL body
+  // 5. Deduplicate AND lint-check across baseRules + Azure-Sentinel + imported rules
   const seenBodies = new Set();
   const seenIds = new Set();
   const allDetections = [];
   let duplicateBodiesSkipped = 0;
+  let lintFailedSkipped = 0;
 
   for (const rule of [...enrichedBaseRules, ...azureSentinelRules, ...importedKqlRules]) {
+    const lint = lintSentinelKql(rule.kql);
+    if (!lint.ok) {
+      lintFailedSkipped++;
+      continue;
+    }
     const normBody = normalizeKqlBody(rule.kql);
     if (!normBody) continue;
     if (seenBodies.has(normBody)) {
@@ -795,6 +872,7 @@ async function main() {
     seenIds.add(ruleId);
     allDetections.push(ruleId === rule.id ? rule : { ...rule, id: ruleId });
   }
+  console.log(`[KQL Linter] Passed: ${allDetections.length} | Rejected by linter: ${lintFailedSkipped} | Duplicate bodies skipped: ${duplicateBodiesSkipped}`);
 
   // 5b. Diff against previous live kql-stream.json so brand-new KQL rules get tagged `is_new: true`
   const NEW_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
