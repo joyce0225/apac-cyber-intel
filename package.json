@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "seed:rss": "node scripts/seed-apac-rss.mjs",
-    "seed:iocs": "node scripts/extract-iocs-patterns.mjs"
+    "seed:iocs": "node scripts/extract-iocs-patterns.mjs",
+    "test:gate": "node scripts/deterministic-gate.mjs"
   },
   "dependencies": {
     "@upstash/redis": "^1.34.3",

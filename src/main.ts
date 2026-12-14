@@ -156,6 +156,26 @@ async function hydrateIocStream(): Promise<IocStreamPayload> {
   return FALLBACK_IOC_STREAM;
 }
 
+interface GateEvidence {
+  status: "PASS" | "FAIL";
+  passed_count: number;
+  failed_count: number;
+  verified_at: string;
+}
+
+let gateEvidence: GateEvidence | null = null;
+
+async function hydrateGateEvidence(): Promise<GateEvidence | null> {
+  const bust = `?v=${Math.floor(Date.now() / 60000)}`;
+  try {
+    const res = await fetch(`./gate-evidence.json${bust}`, { cache: "no-store" });
+    if (res.ok) return (await res.json()) as GateEvidence;
+  } catch {
+    // optional
+  }
+  return null;
+}
+
 function buildBulkSentinelKql(iocs: IocEntry[]): string {
   const ips = Array.from(new Set(iocs.filter((i) => i.type === "ipv4" || i.type === "ipv6").map((i) => i.value)));
   const domains = Array.from(new Set(iocs.filter((i) => i.type === "domain").map((i) => i.value)));
@@ -451,6 +471,7 @@ function renderHomeView() {
         </div>
         <div class="live-ticker">
           <span><span class="tag tag-new">AUTO-SYNC 30M</span></span>
+          ${gateEvidence ? `<a href="./gate-evidence.json" target="_blank" style="text-decoration:none;"><span class="tag tag-new">GATE: ${esc(gateEvidence.status)} (${gateEvidence.passed_count}/${gateEvidence.passed_count + gateEvidence.failed_count})</span></a>` : ""}
           <span><strong>${newKqlCount}</strong> NEW KQL (7d)</span>
           <span><strong>${ctx.payload.incidents.length}</strong> APAC Incidents</span>
           <span><strong>${ctx.iocStream.attack_patterns.length}</strong> MITRE Patterns</span>
@@ -1463,15 +1484,17 @@ window.addEventListener("keydown", (e) => {
 });
 
 async function init() {
-  const [payload, kqlStream, iocStream] = await Promise.all([
+  const [payload, kqlStream, iocStream, gate] = await Promise.all([
     hydrateBootstrap(),
     hydrateKqlStream(),
     hydrateIocStream(),
+    hydrateGateEvidence(),
   ]);
   ctx.payload = payload;
   ctx.kqlRules = kqlStream.detections;
   ctx.mergedByTable = kqlStream.merged_by_table;
   ctx.iocStream = iocStream;
+  gateEvidence = gate;
   renderShell();
 }
 

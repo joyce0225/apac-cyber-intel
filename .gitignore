@@ -6,3 +6,4 @@ dist/
 public/bootstrap.json
 public/kql-stream.json
 public/ioc-stream.json
+public/gate-evidence.json

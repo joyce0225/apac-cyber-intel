@@ -37,6 +37,8 @@ jobs:
         run: npm run seed:rss
       - name: Extract IOCs, Shodan Hunts & MITRE Attack Patterns
         run: npm run seed:iocs
+      - name: Deterministic Quality Gate & Counterexample Verification
+        run: npm run test:gate
       - name: Build
         run: npm run build
       - name: Upload Pages artifact

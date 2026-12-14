@@ -1050,7 +1050,7 @@ async function main() {
         let addedFeodo = 0;
         for (const item of feodoData.slice(0, 80)) {
           const ip = String(item.ip_address || "").trim();
-          const key = `ipv4:${ip}`;
+          const key = `ipv4:${ip.toLowerCase()}`;
           if (!ip || iocMap.has(key)) continue;
           const malware = String(item.malware || "Botnet C2").trim();
           iocMap.set(key, {
@@ -1089,7 +1089,7 @@ async function main() {
       for (const line of text.split(/\r?\n/)) {
         const ip = line.trim();
         if (!ip || ip.startsWith("#") || !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) continue;
-        const key = `ipv4:${ip}`;
+        const key = `ipv4:${ip.toLowerCase()}`;
         if (iocMap.has(key)) continue;
         iocMap.set(key, {
           id: `ipsum-${++addedIpsum}`,
@@ -1127,7 +1127,7 @@ async function main() {
       let addedKev = 0;
       for (const v of vulns.slice(0, 25)) {
         const cve = String(v.cveID || "").toUpperCase();
-        const key = `cve:${cve}`;
+        const key = `cve:${cve.toLowerCase()}`;
         if (!cve || iocMap.has(key)) continue;
         const vp = `${v.vendorProject || ""} ${v.product || ""}`.trim();
         iocMap.set(key, {
