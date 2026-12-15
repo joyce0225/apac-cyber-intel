@@ -176,6 +176,25 @@ async function hydrateGateEvidence(): Promise<GateEvidence | null> {
   return null;
 }
 
+interface KustoEvidence {
+  status: "PASS" | "FAIL";
+  curated_behavioral_tests: { total: number; passed: number; failed: number };
+  imported_compiler_sweep: { tested: number; compiled_pass: number; compile_rate_pct: number };
+}
+
+let kustoEvidence: KustoEvidence | null = null;
+
+async function hydrateKustoEvidence(): Promise<KustoEvidence | null> {
+  const bust = `?v=${Math.floor(Date.now() / 60000)}`;
+  try {
+    const res = await fetch(`./kusto-evidence.json${bust}`, { cache: "no-store" });
+    if (res.ok) return (await res.json()) as KustoEvidence;
+  } catch {
+    // optional
+  }
+  return null;
+}
+
 function buildBulkSentinelKql(iocs: IocEntry[]): string {
   const ips = Array.from(new Set(iocs.filter((i) => i.type === "ipv4" || i.type === "ipv6").map((i) => i.value)));
   const domains = Array.from(new Set(iocs.filter((i) => i.type === "domain").map((i) => i.value)));
@@ -472,6 +491,7 @@ function renderHomeView() {
         <div class="live-ticker">
           <span><span class="tag tag-new">AUTO-SYNC 30M</span></span>
           ${gateEvidence ? `<a href="./gate-evidence.json" target="_blank" style="text-decoration:none;"><span class="tag tag-new">GATE: ${esc(gateEvidence.status)} (${gateEvidence.passed_count}/${gateEvidence.passed_count + gateEvidence.failed_count})</span></a>` : ""}
+          ${kustoEvidence ? `<a href="./kusto-evidence.json" target="_blank" style="text-decoration:none;"><span class="tag tag-surface">KUSTO ENGINE: ${esc(kustoEvidence.status)} (${kustoEvidence.curated_behavioral_tests.passed}/${kustoEvidence.curated_behavioral_tests.total} TP • ${kustoEvidence.imported_compiler_sweep.compile_rate_pct}% compile)</span></a>` : ""}
           <span><strong>${newKqlCount}</strong> NEW KQL (7d)</span>
           <span><strong>${ctx.payload.incidents.length}</strong> APAC Incidents</span>
           <span><strong>${ctx.iocStream.attack_patterns.length}</strong> MITRE Patterns</span>
@@ -1044,8 +1064,9 @@ function renderKqlView() {
                 <div class="inc-title">
                   ${rule.is_new ? `<span class="tag tag-new" title="First seen ${esc(rule.first_seen_at || "")}">NEW</span> ` : ""}${esc(rule.id)}: ${esc(rule.title)}
                 </div>
-                <div style="display:flex;gap:6px;">
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
                   <button class="btn-sm copy-kql-btn" data-id="${esc(rule.id)}">Copy KQL</button>
+                  <button class="btn-sm copy-shadow-btn" data-id="${esc(rule.id)}" title="Copy 7-day daily hit volume estimator for safe Shadow-Run in Sentinel">Shadow-Run KQL</button>
                   <button class="btn-sm arm-kql-btn" data-id="${esc(rule.id)}">Export ARM</button>
                 </div>
               </div>
@@ -1124,6 +1145,15 @@ function renderKqlView() {
     btn.addEventListener("click", () => {
       const r = ctx.kqlRules.find((x) => x.id === btn.getAttribute("data-id"));
       if (r) copyText(r.kql, btn as HTMLElement);
+    });
+  });
+  document.querySelectorAll(".copy-shadow-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const r = ctx.kqlRules.find((x) => x.id === btn.getAttribute("data-id"));
+      if (r) {
+        const shadow = `// Shadow-Run Volume Estimator (7d Dry-Run before enabling Scheduled Alert)\n// Rule: ${r.id} — ${r.title}\n${r.kql}\n| summarize DailyHits = count() by bin(TimeGenerated, 1d)\n| order by TimeGenerated desc`;
+        copyText(shadow, btn as HTMLElement, "Copied Shadow KQL!");
+      }
     });
   });
   document.querySelectorAll(".copy-table-btn").forEach((btn) => {
@@ -1484,17 +1514,19 @@ window.addEventListener("keydown", (e) => {
 });
 
 async function init() {
-  const [payload, kqlStream, iocStream, gate] = await Promise.all([
+  const [payload, kqlStream, iocStream, gate, kusto] = await Promise.all([
     hydrateBootstrap(),
     hydrateKqlStream(),
     hydrateIocStream(),
     hydrateGateEvidence(),
+    hydrateKustoEvidence(),
   ]);
   ctx.payload = payload;
   ctx.kqlRules = kqlStream.detections;
   ctx.mergedByTable = kqlStream.merged_by_table;
   ctx.iocStream = iocStream;
   gateEvidence = gate;
+  kustoEvidence = kusto;
   renderShell();
 }
 

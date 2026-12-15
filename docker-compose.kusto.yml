@@ -1,0 +1,9 @@
+services:
+  kusto-emulator:
+    image: mcr.microsoft.com/azuredataexplorer/kustainer-linux:latest
+    container_name: sentinel-kusto-emulator
+    environment:
+      ACCEPT_EULA: "Y"
+    ports:
+      - "8080:8080"
+    restart: unless-stopped

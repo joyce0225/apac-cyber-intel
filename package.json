@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "seed:rss": "node scripts/seed-apac-rss.mjs",
     "seed:iocs": "node scripts/extract-iocs-patterns.mjs",
-    "test:gate": "node scripts/deterministic-gate.mjs"
+    "test:gate": "node scripts/deterministic-gate.mjs",
+    "test:kusto": "node scripts/kusto-emulator-test.mjs"
   },
   "dependencies": {
     "@upstash/redis": "^1.34.3",

@@ -39,6 +39,11 @@ jobs:
         run: npm run seed:iocs
       - name: Deterministic Quality Gate & Counterexample Verification
         run: npm run test:gate
+      - name: Start Microsoft Kusto Emulator & Run Real KQL Compiler/TP Tests
+        run: |
+          docker run -d --name kusto-ci -m 4G -e ACCEPT_EULA=Y -p 127.0.0.1:8080:8080 mcr.microsoft.com/azuredataexplorer/kustainer-linux:latest
+          npm run test:kusto
+          docker rm -f kusto-ci || true
       - name: Build
         run: npm run build
       - name: Upload Pages artifact
