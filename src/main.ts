@@ -489,7 +489,8 @@ function renderHomeView() {
           <button class="cta-dark" id="heroOpenActors">Threat Actors &amp; Infra (${actors.length})</button>
         </div>
         <div class="live-ticker">
-          <span><span class="tag tag-new">AUTO-SYNC 30M</span></span>
+          <span><span class="tag tag-new">AUTO-SYNC 1H</span></span>
+          <a href="https://github.com/joyce0225/apac-cyber-intel/actions/workflows/deploy-pages.yml" target="_blank" rel="noopener" style="text-decoration:none;"><span class="tag tag-family">Sync Now ↗</span></a>
           ${gateEvidence ? `<a href="./gate-evidence.json" target="_blank" style="text-decoration:none;"><span class="tag tag-new">GATE: ${esc(gateEvidence.status)} (${gateEvidence.passed_count}/${gateEvidence.passed_count + gateEvidence.failed_count})</span></a>` : ""}
           ${kustoEvidence ? `<a href="./kusto-evidence.json" target="_blank" style="text-decoration:none;"><span class="tag tag-surface">KUSTO ENGINE: ${esc(kustoEvidence.status)} (${kustoEvidence.curated_behavioral_tests.passed}/${kustoEvidence.curated_behavioral_tests.total} TP • ${kustoEvidence.imported_compiler_sweep.compile_rate_pct}% compile)</span></a>` : ""}
           <span><strong>${newKqlCount}</strong> NEW KQL (7d)</span>
