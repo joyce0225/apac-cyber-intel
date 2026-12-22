@@ -2,6 +2,8 @@
 
 Multilingual APAC cyber incident tracker modeled after [`koala73/worldmonitor`](https://github.com/koala73/worldmonitor)'s architecture, powered by **`Qwen4-35B-A3B-Cyber`** on Colab GPU.
 
+**Live Dashboard:** **[https://joyce0225.github.io/apac-cyber-intel/](https://joyce0225.github.io/apac-cyber-intel/)** · [GitHub Actions Deploy](https://github.com/joyce0225/apac-cyber-intel/actions/workflows/deploy-pages.yml)
+
 ## Architecture
 - **Frontend SPA (`src/`)**: Vite + TypeScript + `AppContext` + `maplibre-gl` APAC Threat Map + `analysis.worker.ts` Web Worker.
 - **API & Cache (`api/bootstrap.ts`)**: Vercel Serverless endpoint backed by **Upstash Redis** (`apac:incidents:latest` + `apac:seed-meta`), with graceful fallback to sample data.
