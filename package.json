@@ -9,6 +9,12 @@
     "preview": "vite preview",
     "seed:rss": "node scripts/seed-apac-rss.mjs",
     "seed:iocs": "node scripts/extract-iocs-patterns.mjs",
+    "ops": "node scripts/ops-cli.mjs",
+    "ops:compact": "node scripts/compact-experience.mjs",
+    "ops:patrol": "node scripts/secops-agent-team.mjs patrol",
+    "ops:loop": "node scripts/forced-loop-runner.mjs apac-api-llm-surface --passes 5",
+    "ops:overview": "node scripts/generate-ops-overview.mjs",
+    "test:ops": "node --test tests/ai-secops-architecture.test.mjs",
     "test:gate": "node scripts/deterministic-gate.mjs",
     "test:kusto": "node scripts/kusto-emulator-test.mjs"
   },

@@ -131,7 +131,45 @@ record("IOC Volume Gate", iocs.length >= 300, `${iocs.length} IOCs + ${(iocStrea
 record("IOC Hygiene Gate (No Empty Hashes / Benign News)", emptyHashHits === 0 && benignDomHits === 0, `empty SHA256: ${emptyHashHits}, benign domains: ${benignDomHits}`);
 record("IOC Sentinel Pivot & Idempotency Gate", missingKqlIocs === 0 && dupIocs === 0, `missing KQL pivots: ${missingKqlIocs}, duplicate IOCs: ${dupIocs}`);
 
-// 5. Write Evidence-based Acceptance receipt (#23)
+// 5. AI SecOps Architecture Gates (Experience Memory, Scripts-Math/Agent-Prose, Dual-Layer Loop)
+import { loadExperienceMemory } from "./lib/experience-memory.mjs";
+import { validateOverviewProse, computeOverviewFacts } from "./generate-ops-overview.mjs";
+import { buildIncrementalCarryForward } from "./forced-loop-runner.mjs";
+
+const expPath = path.resolve("data/triage-experience.md");
+const exp = loadExperienceMemory(expPath);
+record(
+  "No-RAG Experience Memory Gate",
+  fs.existsSync(expPath) && exp.stats.parse_errors === 0 && exp.stats.total_entries >= 10,
+  `${exp.stats.total_entries} active entries (${exp.stats.domains} domains, ${exp.stats.hashes} hashes, ${exp.stats.ips} IPs, ${exp.stats.rules} rules), parse errors: ${exp.stats.parse_errors}`
+);
+
+const opsOverview = readJson("ops-overview.json");
+const opsFacts = readJson("ops-overview-facts.json");
+if (opsOverview && opsFacts) {
+  const ovCheck = validateOverviewProse({ headline_verdict: opsOverview.headline_verdict, sections: opsOverview.sections }, opsFacts);
+  const fakeCheck = validateOverviewProse({ headline_verdict: "99999 hallucinated count", sections: { x: "99999" } }, opsFacts);
+  record(
+    "Scripts-Math / Agent-Prose Overview Gate",
+    opsOverview.numbers_verified === true && ovCheck.valid && !fakeCheck.valid,
+    ovCheck.valid && !fakeCheck.valid
+      ? `Headline verified (${opsOverview.headline_verdict.length} chars); anti-hallucination validator caught 99999`
+      : `Overview errors: ${ovCheck.errors.join("; ")}`
+  );
+} else {
+  const synthFacts = computeOverviewFacts({ bootstrap, kqlStream, iocStream });
+  const fakeCheck = validateOverviewProse({ headline_verdict: "99999 hallucinated count", sections: { x: "99999" } }, synthFacts);
+  record("Scripts-Math / Agent-Prose Overview Gate", !fakeCheck.valid, `Run npm run ops:overview to emit artifacts; validator self-test=${!fakeCheck.valid}`);
+}
+
+const carryTest = buildIncrementalCarryForward([{ verdict: "clean", conclusion: "safe", incremental_discoveries: { routes: ["/x"] } }]);
+record(
+  "Dual-Layer Loop Conclusion Isolation Gate",
+  !("verdict" in carryTest) && !("conclusion" in carryTest) && carryTest.routes.length === 1,
+  "Prior verdicts/conclusions stripped from carry-forward payload"
+);
+
+// 6. Write Evidence-based Acceptance receipt (#23)
 const failedChecks = checks.filter((c) => !c.passed);
 const evidence = {
   schema: "deterministic-gate-evidence/v1",
@@ -145,6 +183,7 @@ const evidence = {
     kql_new_7d: kqlStream?.new_count || 0,
     iocs: iocs.length,
     shodan_hunts: (iocStream?.shodan_hunts || []).length,
+    experience_entries: exp.stats.total_entries,
   },
   checks,
 };

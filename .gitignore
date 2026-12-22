@@ -8,3 +8,11 @@ public/kql-stream.json
 public/ioc-stream.json
 public/gate-evidence.json
 public/kusto-evidence.json
+public/ops-overview-facts.json
+public/ops-overview.json
+public/agent-ops-state.json
+public/rule-hardening-proposals.json
+data/patrol-history.json
+data/tasks/
+data/loops/
+

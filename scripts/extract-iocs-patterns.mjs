@@ -12,12 +12,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadExperienceMemory, shouldSuppressIoc } from "./lib/experience-memory.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const PUBLIC_DIR = path.join(ROOT, "public");
 const BOOTSTRAP_PATH = path.join(PUBLIC_DIR, "bootstrap.json");
 const OUTPUT_PATH = path.join(PUBLIC_DIR, "ioc-stream.json");
+const EXPERIENCE_PATH = path.join(ROOT, "data", "triage-experience.md");
 
 const IOCS_YAML_URL =
   "https://raw.githubusercontent.com/fareedfauzi/offensive-ai-intel/main/data/iocs.yaml";
@@ -916,10 +918,20 @@ async function main() {
     "https://forefy.com/asr?q=Parse-&type=skills&category=defend",
   ];
 
+  const experience = loadExperienceMemory(EXPERIENCE_PATH);
+  const experienceSuppressed = [];
   const iocMap = new Map();
   const addIoc = (entry) => {
     const valLower = String(entry.value).toLowerCase();
-    if (entry.type === "hash" && EMPTY_FILE_HASHES.has(valLower)) return;
+    if (entry.type === "hash" && EMPTY_FILE_HASHES.has(valLower)) {
+      experienceSuppressed.push({ type: entry.type, value: entry.value, reason: "empty_file_hash" });
+      return;
+    }
+    const expCheck = shouldSuppressIoc(entry, experience);
+    if (expCheck.suppressed) {
+      experienceSuppressed.push({ type: entry.type, value: entry.value, reason: expCheck.reason });
+      return;
+    }
     const key = `${entry.type}:${valLower}`;
     if (!iocMap.has(key)) {
       iocMap.set(key, entry);
@@ -1053,7 +1065,7 @@ async function main() {
           const key = `ipv4:${ip.toLowerCase()}`;
           if (!ip || iocMap.has(key)) continue;
           const malware = String(item.malware || "Botnet C2").trim();
-          iocMap.set(key, {
+          addIoc({
             id: `feodo-${++addedFeodo}`,
             type: "ipv4",
             value: ip,
@@ -1091,7 +1103,7 @@ async function main() {
         if (!ip || ip.startsWith("#") || !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) continue;
         const key = `ipv4:${ip.toLowerCase()}`;
         if (iocMap.has(key)) continue;
-        iocMap.set(key, {
+        addIoc({
           id: `ipsum-${++addedIpsum}`,
           type: "ipv4",
           value: ip,
@@ -1177,11 +1189,18 @@ async function main() {
       iocs_by_type: countBy(iocs.map((i) => i.type)),
       shodan_hunts: shodan_hunts.length,
       attack_patterns: attack_patterns.length,
+      suppressed_by_experience: experienceSuppressed.length,
       attack_surfaces: countBy([
         ...iocs.map((i) => i.attack_surface),
         ...shodan_hunts.map((h) => h.attack_surface),
         ...attack_patterns.map((p) => p.attack_surface),
       ]),
+    },
+    experience_memory: {
+      source: "data/triage-experience.md",
+      active_entries: experience.stats.total_entries,
+      suppressed_count: experienceSuppressed.length,
+      suppressed_sample: experienceSuppressed.slice(0, 15),
     },
     parse_skills: PARSE_DEFEND_SKILLS,
     iocs,

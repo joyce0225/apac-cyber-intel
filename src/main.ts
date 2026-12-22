@@ -28,10 +28,12 @@ const ctx: {
   kqlRules: KqlDetection[];
   mergedByTable: TableBundle[];
   iocStream: IocStreamPayload;
-  activeTab: "home" | "map" | "kql" | "ioc" | "actors" | "purple";
+  activeTab: "home" | "aiops" | "map" | "kql" | "ioc" | "actors" | "purple";
   kqlViewMode: "rules" | "tables";
   iocSubTab: "full" | "shodan" | "patterns" | "skills";
   purpleSubTab: "recon" | "endpoint" | "triage";
+  aiOpsInput: string;
+  aiOpsLog: Array<{ cmd: string; out: string }>;
   reconDomain: string;
   reconOrg: string;
   reconAsn: string;
@@ -60,6 +62,8 @@ const ctx: {
   kqlViewMode: "rules",
   iocSubTab: "full",
   purpleSubTab: "recon",
+  aiOpsInput: "",
+  aiOpsLog: [{ cmd: "help", out: "Commands: status | tasks | gaps | loops | proposals | kql <term> | ioc <term>" }],
   reconDomain: "example.com.hk",
   reconOrg: "APAC Corp",
   reconAsn: "AS4515",
@@ -191,6 +195,110 @@ async function hydrateKustoEvidence(): Promise<KustoEvidence | null> {
     if (res.ok) return (await res.json()) as KustoEvidence;
   } catch {
     // optional
+  }
+  return null;
+}
+
+interface OpsOverviewPayload {
+  schema: string;
+  generated_at: string;
+  separation_contract: string;
+  numbers_verified: boolean;
+  fallback_used: boolean;
+  headline_verdict: string;
+  generated_by: string;
+  sections: {
+    confirmed_or_priority: string;
+    human_review_queue: string;
+    baseline_and_noise_reduction: string;
+    patrol_and_gaps: string;
+  };
+  frozen_counts: Record<string, number>;
+  gate_status: string;
+  kusto_status: string;
+  coverage_gaps: string[];
+}
+
+interface AgentOpsTaskSummary {
+  id: string;
+  status: string;
+  title: string;
+  category: string;
+  topic_owner: string;
+  workers_used: string[];
+  run_count: number;
+  router_llm_calls: number;
+  passthrough_hits: number;
+  verdict: string;
+  human_review_required: boolean;
+  updated_at: string;
+}
+
+interface DualLoopSummary {
+  run_id: string;
+  target: string;
+  mode: string;
+  safety_policy: string;
+  forced_passes_requested: number;
+  total_passes_executed: number;
+  captain_reruns_triggered: number;
+  models_used: string[];
+  prior_conclusions_leaked: boolean;
+  discovered_totals: Record<string, number>;
+  passes: Array<{
+    pass: number | string;
+    layer: string;
+    model: string;
+    role: string;
+    prior_conclusions_passed: boolean;
+    depth_score: number;
+    discarded_conclusion: boolean;
+    carried_forward_counts: Record<string, number>;
+  }>;
+}
+
+interface AgentOpsStatePayload {
+  schema: string;
+  generated_at: string;
+  architecture: {
+    pillars: string[];
+    router_pattern: string;
+    safety_guardrail: string;
+  };
+  metrics: Record<string, number>;
+  tasks: AgentOpsTaskSummary[];
+  recent_loops: DualLoopSummary[];
+}
+
+interface RuleHardeningPayload {
+  schema: string;
+  generated_at: string;
+  total_kql_rules_scanned: number;
+  total_proposals: number;
+  total_rules_impacted: number;
+  proposals: Array<{
+    id: string;
+    pattern: string;
+    surface: string;
+    benign_context: string;
+    exclusion_kql: string;
+    matched_rule_count: number;
+    proposed_kql_diff: string;
+    review_status: string;
+  }>;
+}
+
+let opsOverview: OpsOverviewPayload | null = null;
+let agentOpsState: AgentOpsStatePayload | null = null;
+let ruleHardening: RuleHardeningPayload | null = null;
+
+async function hydrateOptionalJson<T>(filename: string): Promise<T | null> {
+  const bust = `?v=${Math.floor(Date.now() / 60000)}`;
+  try {
+    const res = await fetch(`./${filename}${bust}`, { cache: "no-store" });
+    if (res.ok) return (await res.json()) as T;
+  } catch {
+    // optional artifact
   }
   return null;
 }
@@ -531,12 +639,29 @@ function renderHomeView() {
           <button class="btn-sm" id="homeCopyActorsTxt">Copy Full Threat Actors &amp; Infra Summary</button>
           <a class="btn-sm" href="./kql-stream.json" target="_blank" style="text-decoration:none;">kql-stream.json</a>
           <a class="btn-sm" href="./ioc-stream.json" target="_blank" style="text-decoration:none;">ioc-stream.json</a>
+          <a class="btn-sm" href="./ops-overview.json" target="_blank" style="text-decoration:none;">ops-overview.json</a>
+        </div>
+      </section>
+      <section class="panel" style="margin-top:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div>
+            <div style="font-size:0.72rem;letter-spacing:0.12em;text-transform:uppercase;color:var(--gold-soft);margin-bottom:4px;">AI-NATIVE OPS OVERVIEW • SCRIPTS DO MATH, AGENT DOES PROSE</div>
+            <div style="font-size:1rem;font-weight:600;color:#f8fafc;">${esc(opsOverview?.headline_verdict || `${ctx.payload.incidents.length} APAC incidents tracked across ${ctx.kqlRules.length} Sentinel rules.`)}</div>
+            <div style="font-size:0.82rem;color:var(--muted);margin-top:4px;">${esc(opsOverview?.sections?.baseline_and_noise_reduction || "No-RAG compounding memory (data/triage-experience.md) + Router pass-through + dual-layer loops ready.")}</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            ${opsOverview?.numbers_verified ? `<span class="tag tag-new">NUMBERS VERIFIED</span>` : ""}
+            ${agentOpsState ? `<span class="tag tag-surface">ROUTER SAVED: ${agentOpsState.metrics.router_calls_saved_passthrough || 0}</span>` : ""}
+            <button class="btn-sm btn-accent" id="homeOpenAiOps">Open AI SecOps &amp; Loops →</button>
+          </div>
         </div>
       </section>
     </div>
   `;
 
   startOrbitalCanvas();
+
+  document.getElementById("homeOpenAiOps")?.addEventListener("click", () => { ctx.activeTab = "aiops"; renderShell(); });
 
   document.getElementById("heroBrowseKql")?.addEventListener("click", () => { ctx.activeTab = "kql"; renderShell(); });
   document.getElementById("heroOpenActors")?.addEventListener("click", () => { ctx.activeTab = "actors"; renderShell(); });
@@ -1463,6 +1588,216 @@ function renderPurpleView() {
   }
 }
 
+function runChatOpsCommand(raw: string): string {
+  const cmdLine = raw.trim();
+  if (!cmdLine) return "Enter a command (type 'help').";
+  const [cmd, ...rest] = cmdLine.split(/\s+/);
+  const arg = rest.join(" ").toLowerCase();
+
+  if (cmd === "help") {
+    return "Commands: status | tasks | gaps | loops | proposals | kql <term> | ioc <term>";
+  }
+  if (cmd === "status") {
+    const fc = opsOverview?.frozen_counts || {};
+    return `Incidents=${fc.apac_incidents ?? ctx.payload.incidents.length}, KQL=${fc.kql_rules ?? ctx.kqlRules.length}, IOCs=${fc.iocs ?? ctx.iocStream.iocs.length}, Experience=${agentOpsState?.metrics?.experience_active_entries ?? 0}, RouterSaved=${agentOpsState?.metrics?.router_calls_saved_passthrough ?? 0}, Loops=${agentOpsState?.metrics?.forced_loop_runs ?? 0}`;
+  }
+  if (cmd === "tasks") {
+    const tasks = agentOpsState?.tasks || [];
+    if (!tasks.length) return "No externalized tasks published yet. Run: npm run ops:patrol";
+    return tasks.map((t) => `[${t.id}] ${t.category} -> ${t.topic_owner} (runs=${t.run_count}, passthrough=${t.passthrough_hits}, verdict=${t.verdict})`).join("\n");
+  }
+  if (cmd === "gaps") {
+    const gaps = opsOverview?.coverage_gaps || [];
+    return gaps.length ? `Coverage gaps (${gaps.length}):\n- ${gaps.join("\n- ")}` : "Zero coverage gaps reported.";
+  }
+  if (cmd === "loops") {
+    const loops = agentOpsState?.recent_loops || [];
+    if (!loops.length) return "No dual-layer loop runs yet. Run: npm run ops:loop";
+    return loops.map((l) => `[${l.run_id}] ${l.target} | passes=${l.total_passes_executed} (captain_reruns=${l.captain_reruns_triggered}) | models=${l.models_used.join("->")} | leaked=${l.prior_conclusions_leaked}`).join("\n");
+  }
+  if (cmd === "proposals") {
+    const props = ruleHardening?.proposals || [];
+    if (!props.length) return "No rule-hardening proposals yet. Run: npm run ops:compact";
+    return props.map((p) => `[${p.pattern}] ${p.matched_rule_count} rules matched | ${p.surface}`).join("\n");
+  }
+  if (cmd === "kql") {
+    if (!arg) return "Usage: kql <search term>";
+    const hits = ctx.kqlRules.filter((r) => `${r.id} ${r.title} ${r.attack_surface}`.toLowerCase().includes(arg)).slice(0, 6);
+    return hits.length ? hits.map((r) => `[${r.id}] ${r.title} (${r.attack_surface})`).join("\n") : `No KQL rules matched "${arg}".`;
+  }
+  if (cmd === "ioc") {
+    if (!arg) return "Usage: ioc <search term>";
+    const hits = ctx.iocStream.iocs.filter((i) => `${i.value} ${i.threat_family} ${i.type}`.toLowerCase().includes(arg)).slice(0, 6);
+    return hits.length ? hits.map((i) => `[${i.type}] ${i.value} (${i.threat_family})`).join("\n") : `No IOCs matched "${arg}".`;
+  }
+  return `Unknown command "${cmd}". Type 'help'.`;
+}
+
+function renderAiOpsView() {
+  const root = document.getElementById("mainContent")!;
+  const ov = opsOverview;
+  const st = agentOpsState;
+  const rh = ruleHardening;
+  const counts = ov?.frozen_counts || {};
+  const tasks = st?.tasks || [];
+  const loops = st?.recent_loops || [];
+  const proposals = rh?.proposals || [];
+  const pillars = st?.architecture?.pillars || [
+    "Multi-Trigger (Hourly/2h Patrol + CLI + Webhook)",
+    "Captain/Worker Parallel Dispatch",
+    "Harness + Skills + Deterministic Gate",
+    "No-RAG Compounding Memory (triage-experience.md)",
+    "Externalized Task State (data/tasks/*.json)",
+    "Human-in-the-Loop Escalation (read_only_mode)",
+  ];
+
+  root.innerHTML = `
+    <div class="container">
+      <section class="panel">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;">
+          <div>
+            <div style="font-size:0.72rem;letter-spacing:0.12em;text-transform:uppercase;color:var(--gold-soft);">AI-NATIVE OPS OVERVIEW • SCRIPTS DO MATH, AGENT DOES PROSE</div>
+            <h2 style="margin:6px 0 8px;">${esc(ov?.headline_verdict || "Ops Overview ready — run npm run ops:overview to freeze numbers.")}</h2>
+            <div style="font-size:0.86rem;color:var(--muted);">${esc(ov?.generated_by || "reporting-agent")} • Contract: <code>${esc(ov?.separation_contract || "scripts-do-math / reporting-agent-does-prose")}</code></div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <span class="tag ${ov?.numbers_verified ? "tag-new" : ""}">NUMBERS VERIFIED: ${ov?.numbers_verified ? "PASS" : "PENDING"}</span>
+            <span class="tag tag-surface">GATE: ${esc(ov?.gate_status || gateEvidence?.status || "PENDING")}</span>
+            <a class="btn-sm" href="./ops-overview-facts.json" target="_blank" style="text-decoration:none;">ops-overview-facts.json</a>
+            <a class="btn-sm" href="./ops-overview.json" target="_blank" style="text-decoration:none;">ops-overview.json</a>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:16px;">
+          <div class="inc-card"><div class="orb-step">INCIDENTS</div><div style="font-size:1.35rem;font-weight:700;">${counts.apac_incidents ?? ctx.payload.incidents.length}</div></div>
+          <div class="inc-card"><div class="orb-step">KQL RULES</div><div style="font-size:1.35rem;font-weight:700;">${counts.kql_rules ?? ctx.kqlRules.length}</div></div>
+          <div class="inc-card"><div class="orb-step">EXP MEMORY (NO RAG)</div><div style="font-size:1.35rem;font-weight:700;">${st?.metrics?.experience_active_entries ?? counts.experience_active_entries ?? 0}</div></div>
+          <div class="inc-card"><div class="orb-step">ROUTER CALLS SAVED</div><div style="font-size:1.35rem;font-weight:700;color:var(--green);">${st?.metrics?.router_calls_saved_passthrough ?? counts.router_calls_saved ?? 0}</div></div>
+          <div class="inc-card"><div class="orb-step">EXTERNALIZED TASKS</div><div style="font-size:1.35rem;font-weight:700;">${st?.metrics?.externalized_tasks ?? tasks.length}</div></div>
+          <div class="inc-card"><div class="orb-step">DUAL-LOOP RUNS</div><div style="font-size:1.35rem;font-weight:700;">${st?.metrics?.forced_loop_runs ?? loops.length}</div></div>
+        </div>
+        ${ov ? `
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-top:14px;">
+          <div class="inc-card"><strong>Priority Signals</strong><div class="inc-summary">${esc(ov.sections.confirmed_or_priority)}</div></div>
+          <div class="inc-card"><strong>Human Review Queue</strong><div class="inc-summary">${esc(ov.sections.human_review_queue)}</div></div>
+          <div class="inc-card"><strong>No-RAG Noise Reduction</strong><div class="inc-summary">${esc(ov.sections.baseline_and_noise_reduction)}</div></div>
+          <div class="inc-card"><strong>Patrol &amp; Coverage Gaps</strong><div class="inc-summary">${esc(ov.sections.patrol_and_gaps)}</div></div>
+        </div>` : ""}
+      </section>
+
+      <section class="panel" style="margin-top:14px;">
+        <h2>6-Pillar Multi-Agent SecOps Architecture &amp; Externalized Tasks</h2>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;">
+          ${pillars.map((p) => `<span class="tag tag-family">${esc(p)}</span>`).join("")}
+        </div>
+        ${tasks.length ? `
+        <div class="ioc-table-wrap">
+          <table class="ioc-table">
+            <thead><tr><th>Task ID</th><th>Category</th><th>Subscribed Worker</th><th>Workers Used</th><th>Runs</th><th>Pass-through Saved</th><th>Verdict</th></tr></thead>
+            <tbody>
+              ${tasks.map((t) => `
+                <tr>
+                  <td><code>${esc(t.id)}</code></td>
+                  <td><span class="tag">${esc(t.category)}</span></td>
+                  <td><code>${esc(t.topic_owner)}</code></td>
+                  <td>${esc(t.workers_used.join(", "))}</td>
+                  <td>${t.run_count}</td>
+                  <td><span class="tag tag-new">${t.passthrough_hits} saved</span></td>
+                  <td>${esc(t.verdict)}${t.human_review_required ? " • HITL" : ""}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>` : `<div class="inc-summary">No externalized tasks published yet. Run <code>npm run ops:patrol</code> to generate <code>public/agent-ops-state.json</code>.</div>`}
+      </section>
+
+      <section class="panel" style="margin-top:14px;">
+        <h2>Dual-Layer Forced Loop Explorer (Multi-Model • Zero Prior Conclusions)</h2>
+        ${loops.length ? loops.slice(0, 2).map((l) => `
+          <div class="inc-card" style="margin-bottom:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+              <strong><code>${esc(l.run_id)}</code> — ${esc(l.target)}</strong>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <span class="tag tag-surface">Models: ${esc(l.models_used.join(" → "))}</span>
+                <span class="tag ${l.prior_conclusions_leaked ? "" : "tag-new"}">Prior Conclusions Leaked: ${String(l.prior_conclusions_leaked)}</span>
+                <span class="tag">Captain Re-runs: ${l.captain_reruns_triggered}</span>
+              </div>
+            </div>
+            <div style="font-size:0.8rem;color:var(--muted);margin:6px 0;">Safety Policy: ${esc(l.safety_policy)}</div>
+            <div class="ioc-table-wrap">
+              <table class="ioc-table">
+                <thead><tr><th>Pass</th><th>Layer</th><th>Model</th><th>Role</th><th>Depth</th><th>Carried Forward</th><th>Conclusion Stripped</th></tr></thead>
+                <tbody>
+                  ${l.passes.map((p) => `
+                    <tr>
+                      <td><code>${esc(String(p.pass))}</code></td>
+                      <td>${esc(p.layer)}</td>
+                      <td><code>${esc(p.model)}</code></td>
+                      <td>${esc(p.role)}</td>
+                      <td>${p.depth_score.toFixed(2)}</td>
+                      <td>R:${p.carried_forward_counts.routes} E:${p.carried_forward_counts.endpoints} P:${p.carried_forward_counts.params} I:${p.carried_forward_counts.iocs}</td>
+                      <td>${p.discarded_conclusion ? "YES" : "NO"}</td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `).join("") : `<div class="inc-summary">No forced dual-layer loops published yet. Run <code>npm run ops:loop</code>.</div>`}
+      </section>
+
+      <section class="panel" style="margin-top:14px;">
+        <h2>Compounding Experience Memory &amp; Rule-Hardening Flywheel (<code>data/triage-experience.md</code>)</h2>
+        ${proposals.length ? proposals.map((p) => `
+          <div class="inc-card" style="margin-bottom:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+              <div><strong><code>${esc(p.pattern)}</code></strong> • <span class="tag">${esc(p.surface)}</span> <span class="tag tag-family">${p.matched_rule_count} rules matched</span></div>
+              <button class="btn-sm copy-rhp-kql" data-id="${esc(p.id)}">Copy Hardened KQL Diff</button>
+            </div>
+            <div class="inc-summary" style="margin-top:6px;">${esc(p.benign_context)}</div>
+            <pre class="code-box" style="margin-top:8px;"><code>${esc(p.proposed_kql_diff)}</code></pre>
+          </div>
+        `).join("") : `<div class="inc-summary">Run <code>npm run ops:compact</code> to generate rule-hardening proposals from <code>data/triage-experience.md</code>.</div>`}
+      </section>
+
+      <section class="panel" style="margin-top:14px;">
+        <h2>Interactive Chat Ops Control Plane (Client-Side Inspector)</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <input class="search-box" id="chatOpsInput" style="flex:1;min-width:240px;" value="${esc(ctx.aiOpsInput)}" placeholder="Type command: status | tasks | gaps | loops | proposals | kql webshell | ioc ivanti" />
+          <button class="btn-sm btn-accent" id="chatOpsRunBtn">Run</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          ${ctx.aiOpsLog.slice().reverse().slice(0, 6).map((item) => `
+            <div class="inc-card">
+              <div style="font-size:0.75rem;color:var(--gold-soft);font-family:monospace;">$ ${esc(item.cmd)}</div>
+              <pre style="margin:6px 0 0;white-space:pre-wrap;font-size:0.8rem;color:#e2e8f0;">${esc(item.out)}</pre>
+            </div>
+          `).join("")}
+        </div>
+      </section>
+    </div>
+  `;
+
+  document.querySelectorAll(".copy-rhp-kql").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const p = proposals.find((x) => x.id === btn.getAttribute("data-id"));
+      if (p) copyText(p.proposed_kql_diff, btn as HTMLElement);
+    })
+  );
+
+  const execChat = () => {
+    const inputEl = document.getElementById("chatOpsInput") as HTMLInputElement | null;
+    const cmd = inputEl?.value.trim() || "";
+    if (!cmd) return;
+    ctx.aiOpsLog.push({ cmd, out: runChatOpsCommand(cmd) });
+    ctx.aiOpsInput = "";
+    renderAiOpsView();
+  };
+  document.getElementById("chatOpsRunBtn")?.addEventListener("click", execChat);
+  document.getElementById("chatOpsInput")?.addEventListener("keydown", (e) => {
+    if ((e as KeyboardEvent).key === "Enter") execChat();
+  });
+}
+
 function renderShell() {
   const app = document.getElementById("app")!;
   const newKqlCount = ctx.kqlRules.filter((r) => r.is_new).length;
@@ -1476,6 +1811,7 @@ function renderShell() {
       </div>
       <div class="nav-tabs">
         <button class="tab-btn ${ctx.activeTab === "home" ? "active" : ""}" id="tabHome">Overview</button>
+        <button class="tab-btn ${ctx.activeTab === "aiops" ? "active" : ""}" id="tabAiOps">AI SecOps &amp; Loops</button>
         <button class="tab-btn ${ctx.activeTab === "kql" ? "active" : ""}" id="tabKql">Sentinel KQL (${ctx.kqlRules.length})${newKqlCount ? ` • ${newKqlCount} NEW` : ""}</button>
         <button class="tab-btn ${ctx.activeTab === "ioc" ? "active" : ""}" id="tabIoc">Full IOC List &amp; Shodan (${ctx.iocStream.iocs.length})</button>
         <button class="tab-btn ${ctx.activeTab === "actors" ? "active" : ""}" id="tabActors">Threat Actors &amp; Infra (${actorCount})</button>
@@ -1488,6 +1824,7 @@ function renderShell() {
 
   document.getElementById("brandHome")?.addEventListener("click", () => { ctx.activeTab = "home"; renderShell(); });
   document.getElementById("tabHome")?.addEventListener("click", () => { ctx.activeTab = "home"; renderShell(); });
+  document.getElementById("tabAiOps")?.addEventListener("click", () => { ctx.activeTab = "aiops"; renderShell(); });
   document.getElementById("tabKql")?.addEventListener("click", () => { ctx.activeTab = "kql"; renderShell(); });
   document.getElementById("tabIoc")?.addEventListener("click", () => { ctx.activeTab = "ioc"; renderShell(); });
   document.getElementById("tabActors")?.addEventListener("click", () => { ctx.activeTab = "actors"; renderShell(); });
@@ -1495,6 +1832,7 @@ function renderShell() {
   document.getElementById("tabMap")?.addEventListener("click", () => { ctx.activeTab = "map"; renderShell(); });
 
   if (ctx.activeTab === "home") renderHomeView();
+  else if (ctx.activeTab === "aiops") renderAiOpsView();
   else if (ctx.activeTab === "kql") renderKqlView();
   else if (ctx.activeTab === "ioc") renderIocView();
   else if (ctx.activeTab === "actors") renderActorsView();
@@ -1515,12 +1853,15 @@ window.addEventListener("keydown", (e) => {
 });
 
 async function init() {
-  const [payload, kqlStream, iocStream, gate, kusto] = await Promise.all([
+  const [payload, kqlStream, iocStream, gate, kusto, overview, agentState, proposals] = await Promise.all([
     hydrateBootstrap(),
     hydrateKqlStream(),
     hydrateIocStream(),
     hydrateGateEvidence(),
     hydrateKustoEvidence(),
+    hydrateOptionalJson<OpsOverviewPayload>("ops-overview.json"),
+    hydrateOptionalJson<AgentOpsStatePayload>("agent-ops-state.json"),
+    hydrateOptionalJson<RuleHardeningPayload>("rule-hardening-proposals.json"),
   ]);
   ctx.payload = payload;
   ctx.kqlRules = kqlStream.detections;
@@ -1528,6 +1869,9 @@ async function init() {
   ctx.iocStream = iocStream;
   gateEvidence = gate;
   kustoEvidence = kusto;
+  opsOverview = overview;
+  agentOpsState = agentState;
+  ruleHardening = proposals;
   renderShell();
 }
 

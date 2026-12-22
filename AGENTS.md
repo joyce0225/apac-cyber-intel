@@ -20,3 +20,11 @@ When using `/swarm` to evolve this repository:
 
 ## 3. Capability Accumulation (#12)
 Every recurring defensive/purple-team workflow (e.g., `external-enumeration`, `cloud-bucket-brute`, `endpoint-threat-hunt`, `burpsuite-project-parser`, `free-triager`) is distilled into reusable TypeScript modules (`src/data/purple-playbooks.ts`) and machine-readable streams (`kql-stream.json`, `ioc-stream.json`, `gate-evidence.json`).
+
+## 4. AI-Native SecOps & Dual-Layer Loop Architecture
+Distilled from production AI SecOps & pentesting practice (*no buzzword innovation*):
+- **Compounding Markdown Experience Memory (No RAG)**: `data/triage-experience.md` holds verified false positives, benign business baselines, and noisy KQL exclusion patterns. `scripts/extract-iocs-patterns.mjs` suppresses matching indicators across every live feed, and `scripts/compact-experience.mjs` deduplicates/prunes expired entries while emitting `public/rule-hardening-proposals.json`.
+- **Scripts Do Math, Agent Does Prose**: `scripts/generate-ops-overview.mjs` freezes exact counts and coverage gaps into `public/ops-overview-facts.json` first; Reporting-Agent prose (`headline_verdict` <= 80 chars) is validated against those frozen numbers and rejected on any ungrounded integer drift.
+- **Externalized Task State & Router Pass-through**: `scripts/secops-agent-team.mjs` persists each investigation in `data/tasks/*.json` (read-only mode, HITL required for containment). Follow-up logs on an existing task bypass the Router LLM and route directly to the subscribed Worker (`router_calls_saved_passthrough`).
+- **Dual-Layer Forced Loop (Safe Read-Only)**: `scripts/forced-loop-runner.mjs` runs multi-model passes (`deepseek-v4.1-flash` -> `glm-5`) carrying forward **only objective incremental discoveries** while stripping prior verdicts/conclusions to prevent confirmation bias, plus bounded Captain re-runs on shallow leads.
+- **Control Plane CLI**: Operate locally via `npm run ops -- status|investigate|followup|patrol|overview|experience|loop|skills`.

@@ -34,8 +34,19 @@ jobs:
           NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm run seed:rss
-      - name: Extract IOCs, Shodan Hunts & MITRE Attack Patterns
+      - name: Extract IOCs, Shodan Hunts & MITRE Attack Patterns (filtered by triage-experience.md)
         run: npm run seed:iocs
+      - name: Compounding Experience Flywheel & Rule-Hardening Proposals
+        run: npm run ops:compact
+      - name: Run 6-Pillar Multi-Agent Patrol & Dual-Layer Verification Loop
+        run: |
+          npm run ops:patrol
+          npm run ops:loop
+          node scripts/secops-agent-team.mjs publish
+      - name: Generate AI-Native Ops Overview (Scripts Do Math, Agent Does Prose)
+        run: npm run ops:overview
+      - name: AI SecOps Architecture Unit & Counterexample Tests
+        run: npm run test:ops
       - name: Deterministic Quality Gate & Counterexample Verification
         run: npm run test:gate
       - name: Start Microsoft Kusto Emulator & Run Real KQL Compiler/TP Tests
