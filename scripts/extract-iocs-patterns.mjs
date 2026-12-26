@@ -22,9 +22,14 @@ const OUTPUT_PATH = path.join(PUBLIC_DIR, "ioc-stream.json");
 const EXPERIENCE_PATH = path.join(ROOT, "data", "triage-experience.md");
 
 const IOCS_YAML_URL =
+  process.env.IOCS_YAML_URL ||
   "https://raw.githubusercontent.com/fareedfauzi/offensive-ai-intel/main/data/iocs.yaml";
 const INFRA_YAML_URL =
+  process.env.INFRA_YAML_URL ||
   "https://raw.githubusercontent.com/fareedfauzi/offensive-ai-intel/main/data/infrastructure.yaml";
+const PREV_IOC_STREAM_URL =
+  process.env.PREV_IOC_STREAM_URL ||
+  "https://joyce0225.github.io/apac-cyber-intel/ioc-stream.json";
 
 const BENIGN_DOMAINS = new Set([
   "github.com",
@@ -765,12 +770,65 @@ const CURATED_ATTACK_PATTERNS = [
   },
 ];
 
-async function fetchText(url) {
-  const res = await fetch(url, {
-    headers: { "User-Agent": "apac-cyber-intel/1.0 (+ioc-extractor)" },
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-  return res.text();
+const RETRYABLE_HTTP_STATUS = new Set([408, 429, 500, 502, 503, 504]);
+
+export async function fetchText(
+  url,
+  {
+    maxAttempts = Number(process.env.IOC_FETCH_MAX_ATTEMPTS || 4),
+    baseDelayMs = Number(process.env.IOC_FETCH_RETRY_DELAY_MS || 500),
+    timeoutMs = 15000,
+  } = {}
+) {
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: { "User-Agent": "apac-cyber-intel/1.0 (+ioc-extractor)" },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.ok) return await res.text();
+      lastErr = new Error(`HTTP ${res.status} for ${url}`);
+      if (!RETRYABLE_HTTP_STATUS.has(res.status) || attempt === maxAttempts) {
+        lastErr.nonRetryable = true;
+        throw lastErr;
+      }
+    } catch (err) {
+      lastErr = err;
+      if (err?.nonRetryable || attempt === maxAttempts) throw lastErr;
+    }
+    const delay = Math.round(baseDelayMs * Math.pow(2, attempt - 1) + Math.random() * Math.min(200, baseDelayMs));
+    console.warn(
+      `[extract-iocs] Transient fetch error for ${url} (attempt ${attempt}/${maxAttempts}: ${lastErr.message}); retrying in ${delay}ms...`
+    );
+    await new Promise((r) => setTimeout(r, delay));
+  }
+  throw lastErr;
+}
+
+async function loadCheckpointIocStream() {
+  if (fs.existsSync(OUTPUT_PATH)) {
+    try {
+      const local = JSON.parse(fs.readFileSync(OUTPUT_PATH, "utf8"));
+      if (Array.isArray(local?.iocs) && local.iocs.length >= 200) {
+        return { source: OUTPUT_PATH, data: local };
+      }
+    } catch {
+      // fall through to remote checkpoint
+    }
+  }
+  if (PREV_IOC_STREAM_URL) {
+    try {
+      const raw = await fetchText(PREV_IOC_STREAM_URL, { maxAttempts: 3 });
+      const remote = JSON.parse(raw);
+      if (Array.isArray(remote?.iocs) && remote.iocs.length > 0) {
+        return { source: PREV_IOC_STREAM_URL, data: remote };
+      }
+    } catch (err) {
+      console.warn(`[extract-iocs] Warning: checkpoint fallback unavailable: ${err.message}`);
+    }
+  }
+  return null;
 }
 
 function runParseSkillsOnBootstrap(bootstrapData) {
@@ -1219,7 +1277,9 @@ async function main() {
   console.log("[extract-iocs] Attack surfaces:", JSON.stringify(payload.counts.attack_surfaces));
 }
 
-main().catch((err) => {
-  console.error("[extract-iocs] Fatal error:", err);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error("[extract-iocs] Fatal error:", err);
+    process.exit(1);
+  });
+}
