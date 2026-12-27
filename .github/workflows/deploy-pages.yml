@@ -51,7 +51,16 @@ jobs:
         run: npm run test:gate
       - name: Start Microsoft Kusto Emulator & Run Real KQL Compiler/TP Tests
         run: |
-          docker run -d --name kusto-ci -m 4G -e ACCEPT_EULA=Y -p 127.0.0.1:8080:8080 mcr.microsoft.com/azuredataexplorer/kustainer-linux:latest
+          IMAGE="mcr.microsoft.com/azuredataexplorer/kustainer-linux:latest"
+          for attempt in 1 2 3; do
+            docker pull "$IMAGE" && break
+            if [ "$attempt" -eq 3 ]; then
+              echo "Failed to pull $IMAGE after 3 attempts" >&2
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+          docker run -d --name kusto-ci -m 4G -e ACCEPT_EULA=Y -p 127.0.0.1:8080:8080 "$IMAGE"
           npm run test:kusto
           docker rm -f kusto-ci || true
       - name: Build

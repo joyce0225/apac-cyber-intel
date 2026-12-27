@@ -169,6 +169,35 @@ record(
   "Prior verdicts/conclusions stripped from carry-forward payload"
 );
 
+// 5b. CI Network & Docker Resilience Gate (Permanent Rule in AGENTS.md #5)
+const iocScriptSrc = fs.existsSync(path.resolve("scripts/extract-iocs-patterns.mjs"))
+  ? fs.readFileSync(path.resolve("scripts/extract-iocs-patterns.mjs"), "utf8")
+  : "";
+const deployWorkflowSrc = fs.existsSync(path.resolve(".github/workflows/deploy-pages.yml"))
+  ? fs.readFileSync(path.resolve(".github/workflows/deploy-pages.yml"), "utf8")
+  : "";
+const pkgJson = fs.existsSync(path.resolve("package.json"))
+  ? JSON.parse(fs.readFileSync(path.resolve("package.json"), "utf8"))
+  : {};
+const resilienceIssues = [];
+if (!iocScriptSrc.includes("RETRYABLE_HTTP_STATUS")) resilienceIssues.push("missing RETRYABLE_HTTP_STATUS in extract-iocs-patterns.mjs");
+if (!iocScriptSrc.includes("loadCheckpointIocStream")) resilienceIssues.push("missing loadCheckpointIocStream fallback in extract-iocs-patterns.mjs");
+if (!iocScriptSrc.includes("AbortSignal.timeout")) resilienceIssues.push("missing AbortSignal.timeout in extract-iocs-patterns.mjs");
+if (!/docker pull[\s\S]*kustainer-linux|kustainer-linux[\s\S]*docker pull/.test(deployWorkflowSrc) || !/for\s+attempt\s+in/.test(deployWorkflowSrc)) {
+  resilienceIssues.push("missing docker pull retry loop for kustainer-linux in deploy-pages.yml");
+}
+if (!fs.existsSync(path.resolve("tests/ioc-resilience.test.mjs"))) resilienceIssues.push("missing tests/ioc-resilience.test.mjs");
+if (!String(pkgJson?.scripts?.["test:ops"] || "").includes("tests/ioc-resilience.test.mjs")) {
+  resilienceIssues.push("tests/ioc-resilience.test.mjs not wired into package.json test:ops");
+}
+record(
+  "CI Network & Docker Resilience Gate",
+  resilienceIssues.length === 0,
+  resilienceIssues.length === 0
+    ? "HTTP 5xx retry/timeout + checkpoint fallback + Docker pull retry + unit tests enforced"
+    : `Resilience rule violations: ${resilienceIssues.join("; ")}`
+);
+
 // 6. Write Evidence-based Acceptance receipt (#23)
 const failedChecks = checks.filter((c) => !c.passed);
 const evidence = {

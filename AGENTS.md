@@ -28,3 +28,11 @@ Distilled from production AI SecOps & pentesting practice (*no buzzword innovati
 - **Externalized Task State & Router Pass-through**: `scripts/secops-agent-team.mjs` persists each investigation in `data/tasks/*.json` (read-only mode, HITL required for containment). Follow-up logs on an existing task bypass the Router LLM and route directly to the subscribed Worker (`router_calls_saved_passthrough`).
 - **Dual-Layer Forced Loop (Safe Read-Only)**: `scripts/forced-loop-runner.mjs` runs multi-model passes (`deepseek-v4.1-flash` -> `glm-5`) carrying forward **only objective incremental discoveries** while stripping prior verdicts/conclusions to prevent confirmation bias, plus bounded Captain re-runs on shallow leads.
 - **Control Plane CLI**: Operate locally via `npm run ops -- status|investigate|followup|patrol|overview|experience|loop|skills`.
+
+## 5. CI Network & Docker Resilience Rule (Non-Negotiable)
+Transient upstream outages (`HTTP 408/429/500/502/503/504`, DNS/TCP resets, MCR `docker pull` resets) MUST NEVER break scheduled CI runs or drop stream volume below deterministic gates:
+- **HTTP Retry + Timeout + Fast-Fail**: Every critical upstream fetch in `scripts/` (including `scripts/extract-iocs-patterns.mjs`) MUST retry transient `408/429/5xx` and network errors with exponential backoff + jitter and an explicit `AbortSignal.timeout(...)`, while failing fast on non-retryable `4xx` responses (e.g. `404`).
+- **Last-Known-Good Checkpoint Fallback (#14)**: When an upstream feed required by a volume gate exhausts all retries, the ingestion script MUST fall back to the last-known-good verified checkpoint (local `public/*.json` or live GitHub Pages JSON) and pass restored records through Experience Memory & empty-hash filters.
+- **Docker Pull Retry**: Every CI step pulling an external container image (including `mcr.microsoft.com/azuredataexplorer/kustainer-linux:latest` in `.github/workflows/deploy-pages.yml`) MUST wrap `docker pull` in a retry loop with backoff before `docker run`.
+- **Programmatic Enforcement**: Enforced on every run by `CI Network & Docker Resilience Gate` in `scripts/deterministic-gate.mjs` and unit-tested in `tests/ioc-resilience.test.mjs` (`npm run test:ops`).
+
