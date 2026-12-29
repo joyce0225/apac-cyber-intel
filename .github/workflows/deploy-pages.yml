@@ -36,6 +36,8 @@ jobs:
         run: npm run seed:rss
       - name: Extract IOCs, Shodan Hunts & MITRE Attack Patterns (filtered by triage-experience.md)
         run: npm run seed:iocs
+      - name: Generate RSS 2.0 Threat Signals Feed (public/feed.xml)
+        run: npm run seed:feed
       - name: Compounding Experience Flywheel & Rule-Hardening Proposals
         run: npm run ops:compact
       - name: Run 6-Pillar Multi-Agent Patrol & Dual-Layer Verification Loop

@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "seed:rss": "node scripts/seed-apac-rss.mjs",
     "seed:iocs": "node scripts/extract-iocs-patterns.mjs",
+    "seed:feed": "node scripts/generate-rss-feed.mjs",
     "ops": "node scripts/ops-cli.mjs",
     "ops:compact": "node scripts/compact-experience.mjs",
     "ops:patrol": "node scripts/secops-agent-team.mjs patrol",
